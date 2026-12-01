@@ -104,7 +104,7 @@ export HEXAGON_MLIR_ROOT=$PWD
 We provide a script `HEXAGON_MLIR_ROOT/scripts/build_hexagon_mlir.sh` that automates much of the setup process of building a complete `Hexagon-MLIR + Triton + Torch-MLIR` environment locally, including: 
 
 * Submodule setup for `triton` and `triton_shared`.
-* Downloading and extracting Hexagon SDK, Hexagon Tools, and Hexagon Kernel Library (HexKL).
+* Downloading and extracting Hexagon SDK, Hexagon Tools, and Hexagon Kernel Library (HexKL). If you've previously installed Hexagon-MLIR using `build_hexagon_mlir.sh` you may need to remove your previous installation of any of these dependencies so that `build_hexagon_mlir.sh` downloads the supported version.
 * Downloading and building the required LLVM version for Triton.
 * Creating a Python virtual environment and installing required Python packages.
 * Building Triton with Hexagon backend support and running tests.

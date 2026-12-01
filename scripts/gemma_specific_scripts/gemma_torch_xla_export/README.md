@@ -37,6 +37,15 @@ pip install -r "$REPO_ROOT/ci/hexagon-mlir-requirements.txt"
 pip install -r "$REPO_ROOT/ci/stablehlo-requirements-pub.txt"
 ```
 
+> **Advanced user note:** If you need to lower a model from PyTorch to StableHLO
+> and from StableHLO to Linalg (the top-level representation Hexagon-MLIR
+> operates on), run the two `pip install` commands above. These lowerings are
+> performed by `scripts/gemma_specific_scripts/gemma_torch_xla_export/driver.py`
+> in step [4. Gemma3 300M Embedding Model](#4-gemma3-300m-embedding-model).
+> If you already have a Linalg model, you can just run
+> `pip install -r "$REPO_ROOT/ci/requirements.txt"` and skip the `driver.py`
+> step in [4. Gemma3 300M Embedding Model](#4-gemma3-300m-embedding-model).
+
 ## 3. Build Hexagon-MLIR
 
 Follow the instructions in [docs/user-guide.md](../../../docs/user-guide.md) from
