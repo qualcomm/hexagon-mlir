@@ -4,6 +4,6 @@ numpy
 pytest
 pybind11
 scipy
-lit
+lit==18.1.8
 wheel
 transformers==4.52.4
