@@ -67,6 +67,10 @@ export ANDROID_SERIAL="<ANDROID_SERIAL returned by acquire>"
 
 Download the Gemma3 300M checkpoint via the Hugging Face API to `$REPO_ROOT/gemma3_300M`
 
+> **Note:** Before running `hf download`, you need a Hugging Face account, an access token (generated in your
+> account settings), and approved permission to access the gated model. Request access
+> [here](https://huggingface.co/google/embeddinggemma-300m). After that, authenticate with `hf auth login`.
+
 ```bash
 curl -LsSf https://hf.co/cli/install.sh | bash
 hf download google/embeddinggemma-300m --local-dir $REPO_ROOT/gemma3_300M
