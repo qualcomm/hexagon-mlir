@@ -1,52 +1,21 @@
 # Torch to StableHLO to Hexagon-MLIR Workflow
 
 This workflow:
-1. Exports a Hugging Face model checkpoint through Torch-XLA to StableHLO
+1. Exports a Hugging Face PyTorch model checkpoint through Torch-XLA to StableHLO
 2. Lowers StableHLO to Linalg via jaxlib passes
 3. Packs model weights into a safetensors bundle
 4. Compiles the linalg module to an object file with hexagon-mlir
 5. Executes the object file on your Qualcomm Hexagon NPU
 
 ```text
-checkpoint -> torch.export -> StableHLO -> Linalg -> Hexagon object -> device
+PyTorch checkpoint -> torch.export -> StableHLO -> Linalg -> Hexagon object -> device
 ```
 
 This README covers the `gemma3_300M` selection: an embedding model (not a
 causal language model) whose export produces a 768-dimensional embedding after
 masked mean pooling, two dense projection layers, and L2 normalization.
 
-## 1. Python Environment
-
-This workflow requires Python 3.12 or newer.
-
-```bash
-export REPO_ROOT=/path/to/your/hexagon-mlir
-export WORK_DIR="$REPO_ROOT/work"
-mkdir -p "$WORK_DIR"
-
-python --version # Expect Python 3.12 or newer.
-```
-
-If importing `torch_xla` reports that `libpython3.12.so` cannot be found, add
-the active Python installation's `lib` directory to `LD_LIBRARY_PATH`.
-
-## 2. Model Dependencies
-
-```bash
-pip install -r "$REPO_ROOT/ci/hexagon-mlir-requirements.txt"
-pip install -r "$REPO_ROOT/ci/stablehlo-requirements-pub.txt"
-```
-
-> **Advanced user note:** If you need to lower a model from PyTorch to StableHLO
-> and from StableHLO to Linalg (the top-level representation Hexagon-MLIR
-> operates on), run the two `pip install` commands above. These lowerings are
-> performed by `scripts/gemma_specific_scripts/gemma_torch_xla_export/driver.py`
-> in step [4. Gemma3 300M Embedding Model](#4-gemma3-300m-embedding-model).
-> If you already have a Linalg model, you can just run
-> `pip install -r "$REPO_ROOT/ci/requirements.txt"` and skip the `driver.py`
-> step in [4. Gemma3 300M Embedding Model](#4-gemma3-300m-embedding-model).
-
-## 3. Build Hexagon-MLIR
+## 1. Build Hexagon-MLIR
 
 Follow the instructions in [docs/user-guide.md](../../../docs/user-guide.md) from
 **System Packages** through the **Script-based Build** section, up to and including:
@@ -63,9 +32,33 @@ export ANDROID_HOST="<ANDROID_HOST returned by acquire>"
 export ANDROID_SERIAL="<ANDROID_SERIAL returned by acquire>"
 ```
 
-## 4. Gemma3 300M Embedding Model
+## 2. PyTorch->StableHLO->Linalg Dependencies
 
-Download the Gemma3 300M checkpoint via the Hugging Face API to `$REPO_ROOT/gemma3_300M`
+This workflow requires Python 3.12 or newer to generate linalg
+from pytorch through StableHLO, even though the `mlir-env`
+environment that the `build_hexagon_mlir.sh` creates is in
+Python 3.11. The final compilation and execution step of
+the Linalg will be using `mlir-env` while this flow uses
+stablehhlo-env.
+
+```bash
+conda deactivate # deactivate the main env created by the user guide
+conda create -n stablehlo-env python=3.12
+conda activate stablehlo-env
+export WORK_DIR="$HEXAGON_MLIR_ROOT/work"
+mkdir -p "$WORK_DIR"
+
+pip install -r "$HEXAGON_MLIR_ROOT/ci/stablehlo-requirements-pub.txt"
+
+# If importing torch_xla reports that libpython3.12.so cannot be found, add the
+# active Python installation's lib directory to LD_LIBRARY_PATH.
+PYTHON_LIBDIR=$(python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'), end='')")
+export LD_LIBRARY_PATH="${PYTHON_LIBDIR}:${LD_LIBRARY_PATH}"
+```
+
+## 3. Gemma3 300M Embedding Model
+
+Download the Gemma3 300M checkpoint via the Hugging Face API to `$HEXAGON_MLIR_ROOT/gemma3_300M`
 
 > **Note:** Before running `hf download`, you need a Hugging Face account, an access token (generated in your
 > account settings), and approved permission to access the gated model. Request access
@@ -73,7 +66,7 @@ Download the Gemma3 300M checkpoint via the Hugging Face API to `$REPO_ROOT/gemm
 
 ```bash
 curl -LsSf https://hf.co/cli/install.sh | bash
-hf download google/embeddinggemma-300m --local-dir $REPO_ROOT/gemma3_300M
+hf download google/embeddinggemma-300m --local-dir $HEXAGON_MLIR_ROOT/gemma3_300M
 ```
 
 The example command uses a batch of two so the device test can compare two embeddings.
@@ -81,13 +74,13 @@ The prompts passed to the device runner include the checkpoint's query prefix; t
 prefix from `config_sentence_transformers.json` itself.
 
 ```bash
-export GEMMA3_CHECKPOINT="$REPO_ROOT/gemma3_300M"
+export GEMMA3_CHECKPOINT="$HEXAGON_MLIR_ROOT/gemma3_300M"
 export GEMMA3_OUT="$WORK_DIR/output_gemma3_300M"
 export GEMMA3_RUN="$WORK_DIR/run_gemma3_300M"
 export GEMMA3_PROMPTS='task: search result | query: What is the capital of France?,task: search result | query: What is the capital of Italy?'
 
 python \
-  "$REPO_ROOT/scripts/gemma_specific_scripts/gemma_torch_xla_export/driver.py" \
+  "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/gemma_torch_xla_export/driver.py" \
   --model gemma3_300M \
   --checkpoint-path "$GEMMA3_CHECKPOINT" \
   --output-dir "$GEMMA3_OUT" \
@@ -97,13 +90,15 @@ python \
   --batch-size 2 \
   --prompt "What is the capital of France?"
 
-python "$REPO_ROOT/scripts/gemma_specific_scripts/gemma_torch_xla_export/make_weights_safetensors.py" \
+python "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/gemma_torch_xla_export/make_weights_safetensors.py" \
   --data-dir "$GEMMA3_OUT/data" \
   --forward-meta "$GEMMA3_OUT/functions/forward.meta" \
   --weights "$GEMMA3_OUT/weights.safetensors" \
   --weights-metadata "$GEMMA3_OUT/weights_metadata.json"
 
-python "$REPO_ROOT/scripts/gemma_specific_scripts/run_gemma.py" \
+conda deactivate # hexagon-mlir python env and version (3.11) are different than pytorch->stablehlo->linalg generation env
+source $HEXAGON_MLIR_ROOT/../mlir-env/bin/activate # environment created during Hexagon-MLIR build when build_hexagon_mlir.sh was run
+python "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/run_gemma.py" \
   --linalg "$GEMMA3_OUT/linalg.mlir" \
   --weights "$GEMMA3_OUT/weights.safetensors" \
   --metadata "$GEMMA3_OUT/weights_metadata.json" \
@@ -125,7 +120,7 @@ relaxation. FP32 matmul relaxation lowers FP32 matrix multiplications to FP16,
 which HexKL can accelerate at the cost of reduced numerical precision.
 
 ```bash
-python "$REPO_ROOT/scripts/gemma_specific_scripts/run_gemma.py" \
+python "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/run_gemma.py" \
   --linalg "$GEMMA3_OUT/linalg.mlir" \
   --weights "$GEMMA3_OUT/weights.safetensors" \
   --metadata "$GEMMA3_OUT/weights_metadata.json" \
@@ -138,7 +133,7 @@ python "$REPO_ROOT/scripts/gemma_specific_scripts/run_gemma.py" \
   --enable-multi-threading
 ```
 
-## 5. How HVX and HMX Are Used
+## 4. How HVX and HMX Are Used
 
 The compiler maps every op in the model to one of three execution paths:
 HVX vector instructions (most ops), HVX runtime library calls (transcendentals),
@@ -278,7 +273,7 @@ engine inside the DSP core.
 | `math.rsqrt` scalar residual | `linalg.map { math.rsqrt } ins(tensor<2x128x1xf32>)` | `@qhmath_rsqrt_f` (Hexagon SDK scalar math) |
 | `linalg.matmul` with `--enable-hexkl` | `hexkl.matmul ins(tensor<256x768xf16>, tensor<768x768xf16>)` | HMX micro API: `acc_clear` → `rm_to_wh` → `mm` → `acc_read` |
 
-## 6. Outputs
+## 5. Outputs
 
 The export directory contains `stablehlo.mlir`, `linalg.mlir`,
 `functions/forward.meta`, exported parameter arrays under `data/`, and constants
