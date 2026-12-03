@@ -8,6 +8,8 @@ Welcome to the Hexagon-MLIR tutorials! These hands-on examples will guide you th
 
 **[📖 Start with PyTorch Tutorials](torch-mlir/README.md)**
 
+**[📖 Start with StableHLO Tutorial](stablehlo.md)** (experimental)
+
 ## 🚀 What You'll Learn
 
 These tutorials demonstrate how to leverage Qualcomm's Hexagon NPU targets for AI workloads. You'll discover how to:
