@@ -75,6 +75,7 @@ prefix from `config_sentence_transformers.json` itself.
 
 ```bash
 export GEMMA3_CHECKPOINT="$HEXAGON_MLIR_ROOT/gemma3_300M"
+# Setup work directory where produced linalg model (OUTPUT) is dropped as well as (RUN) directory where linalg->hexagon obj is dropped in addition to execution results
 export GEMMA3_OUT="$WORK_DIR/output_gemma3_300M"
 export GEMMA3_RUN="$WORK_DIR/run_gemma3_300M"
 export GEMMA3_PROMPTS='task: search result | query: What is the capital of France?,task: search result | query: What is the capital of Italy?'
