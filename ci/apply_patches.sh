@@ -74,6 +74,10 @@ apply_patch_if_needed "$HEXAGON_MLIR_ROOT/triton_shared" "$TRITON_SHARED_REMOVE_
 TRITON_SHARED_MULTI_RESULT_REDUCTION_PATCH_FILE="$HEXAGON_MLIR_ROOT/third_party_software/patches/triton_shared/triton_shared_multi_result_reduction.patch"
 apply_patch_if_needed "$HEXAGON_MLIR_ROOT/triton_shared" "$TRITON_SHARED_MULTI_RESULT_REDUCTION_PATCH_FILE"
 
+# Triton-shared patch for tt.gather -> linalg lowering
+TRITON_SHARED_TT_GATHER_PATCH_FILE="$HEXAGON_MLIR_ROOT/third_party_software/patches/triton_shared/triton_shared_tt_gather.patch"
+apply_patch_if_needed "$HEXAGON_MLIR_ROOT/triton_shared" "$TRITON_SHARED_TT_GATHER_PATCH_FILE"
+
 # -----------------------------------------------------------------------------
 # Triton patches
 # -----------------------------------------------------------------------------
