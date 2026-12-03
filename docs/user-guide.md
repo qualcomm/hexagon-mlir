@@ -119,7 +119,7 @@ source scripts/set_local_env.sh
 bash ./scripts/build_hexagon_mlir.sh
 ```
 The script builds hexagon-mlir and runs the LIT tests for you to ensure the build succeeded.
-```
+
 We highly recommend using the script. However, if you prefer to set up the environment manually, follow the steps below.
 
 ### Overview of the Manual Setup
