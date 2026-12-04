@@ -14,6 +14,7 @@ This initiative complements our commercial toolchains by exploring an open‑sou
 ## Features
 - **Triton Kernel Compilation & Execution**: Compile Triton kernels and execute on Hexagon NPU targets
 - **PyTorch Model Compilation & Execution**: Compile PyTorch models and execute on Hexagon NPU targets
+- **StableHLO Model Compilation & Execution (experimental)**: Lower PyTorch models through StableHLO to Linalg and execute them on Hexagon NPU targets, see [Torch to StableHLO to Hexagon-MLIR Workflow](docs/tutorials/stablehlo.md)
 - **Performance Optimization**: Leverage Hexagon-specific features for maximum performance, including:
   - **Multi-threading**: Hexagon-optimized parallel execution of operations for improved performance
   - **Vector Processing**: Optimized code generation targeting Hexagon Vector eXtensions (HVX) units
