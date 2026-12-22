@@ -64,6 +64,11 @@ void setLinalgToLLVMOptions(
   options.fusionAllowRecompute =
       !arch_kwargs.at("fusionAllowRecompute").compare(TRUE);
   options.fusionDoMultiUse = !arch_kwargs.at("fusionDoMultiUse").compare(TRUE);
+  {
+    auto it2 = arch_kwargs.find("fusionElementwiseOnly");
+    options.fusionElementwiseOnly =
+        (it2 != arch_kwargs.end()) && !it2->second.compare(TRUE);
+  }
   options.enableDoubleBuffering =
       !arch_kwargs.at("enableDoubleBuffering").compare(TRUE);
   options.enableSCFThreading =
@@ -88,6 +93,23 @@ void setLinalgToLLVMOptions(
         (it2 != arch_kwargs.end()) && !it2->second.compare(TRUE);
   }
   options.hexKLMode = arch_kwargs.at("hexKLMode");
+  auto hmxBudgetIt = arch_kwargs.find("hmxVtcmBudgetBytes");
+  if (hmxBudgetIt != arch_kwargs.end())
+    options.hmxVtcmBudgetBytes = std::stoll(hmxBudgetIt->second);
+  auto hmxGroupLimitIt = arch_kwargs.find("hmxN32GroupLimit");
+  if (hmxGroupLimitIt != arch_kwargs.end())
+    options.hmxN32GroupLimit = std::stoll(hmxGroupLimitIt->second);
+  {
+    auto it2 = arch_kwargs.find("hexKLActScaleFile");
+    if (it2 != arch_kwargs.end())
+      options.hexKLActScaleFile = it2->second;
+  }
+  if (auto it = arch_kwargs.find("hexKLRuntimeReuseSchedule");
+      it != arch_kwargs.end())
+    options.hexKLRuntimeReuseSchedule = it->second;
+  if (auto it = arch_kwargs.find("hexKLRuntimeReuseVtcmBudgetBytes");
+      it != arch_kwargs.end())
+    options.hexKLRuntimeReuseVtcmBudgetBytes = std::stoll(it->second);
   options.enableCollapseAddressSpace =
       !arch_kwargs.at("enableCollapseAddressSpace").compare(TRUE);
   options.tileSizes = arch_kwargs.at("tileSizes");
@@ -102,9 +124,19 @@ void setLinalgToLLVMOptions(
   options.enableConvTiling = !arch_kwargs.at("enableConvTiling").compare(TRUE);
   options.convTileSizes = arch_kwargs.at("convTileSizes");
   options.enableLWP = !arch_kwargs.at("enableLWP").compare(TRUE);
+  if (auto recordMode = arch_kwargs.find("lwpRecordMode");
+      recordMode != arch_kwargs.end())
+    options.lwpRecordMode = recordMode->second;
   options.disableLWPLoop = !arch_kwargs.at("disableLWPLoop").compare(TRUE);
   options.enableVectorization =
       !arch_kwargs.at("enableVectorization").compare(TRUE);
+  {
+    auto it2 = arch_kwargs.find("disableI1Vectorization");
+    options.disableI1Vectorization =
+        (it2 != arch_kwargs.end()) && !it2->second.compare(TRUE);
+  }
+  options.enableFlattenInnerLoops =
+      !arch_kwargs.at("enableFlattenInnerLoops").compare(TRUE);
   options.enablePackedGenericVectorization =
       !arch_kwargs.at("enablePackedGenericVectorization").compare(TRUE);
   {
@@ -117,13 +149,45 @@ void setLinalgToLLVMOptions(
     options.enablePackedGenericEagerVectorization =
         (it2 != arch_kwargs.end()) && !it2->second.compare(TRUE);
   }
+  {
+    auto it2 = arch_kwargs.find("vaChunkBytes");
+    if (it2 != arch_kwargs.end())
+      options.vaChunkBytes = std::stoll(it2->second);
+  }
+  {
+    auto it2 = arch_kwargs.find("simpleExtendVA");
+    options.simpleExtendVA =
+        (it2 != arch_kwargs.end()) && !it2->second.compare(TRUE);
+  }
   options.enableSplitReduceGeneric =
       !arch_kwargs.at("enableSplitReduceGeneric").compare(TRUE);
+  options.enableNSPSharding =
+      !arch_kwargs.at("enableNSPSharding").compare(TRUE);
+  options.shardingAllowCollectives =
+      !arch_kwargs.at("shardingAllowCollectives").compare(TRUE);
   auto it = arch_kwargs.find("device_type");
   if (it != arch_kwargs.end()) {
     options.device_type = it->second;
   } else {
     options.device_type = "hexagon"; // default value
+  }
+  it = arch_kwargs.find("nspCount");
+  if (it != arch_kwargs.end()) {
+    options.nspCount = std::stoi(it->second);
+  } else {
+    options.nspCount = 64; // default value
+  }
+  it = arch_kwargs.find("nspCores");
+  if (it != arch_kwargs.end()) {
+    options.nspCores = std::stoi(it->second);
+  } else {
+    options.nspCores = 0; // default value
+  }
+  it = arch_kwargs.find("nspThreads");
+  if (it != arch_kwargs.end()) {
+    options.nspThreads = std::stoi(it->second);
+  } else {
+    options.nspThreads = 0; // default value
   }
   options.enableHVXInlining =
       !arch_kwargs.at("enableHVXInlining").compare(TRUE);
@@ -139,6 +203,9 @@ void setLinalgToLLVMOptions(
       !arch_kwargs.at("enableFastExpApprox").compare(TRUE);
   options.fastExpApproxDegree =
       static_cast<unsigned>(std::stoi(arch_kwargs.at("fastExpApproxDegree")));
+  it = arch_kwargs.find("fastExpApproxMethod");
+  options.fastExpApproxMethod =
+      (it != arch_kwargs.end()) ? it->second : "polynomial";
   options.enableConversionToFp16 =
       !arch_kwargs.at("enableConversionToFp16").compare(TRUE);
   options.specializeKernelToArgAlignment =
@@ -159,12 +226,29 @@ void setLinalgToLLVMOptions(
     options.outlineLinalgGeneric =
         (it2 != arch_kwargs.end()) && !it2->second.compare(TRUE);
   }
+  {
+    auto it2 = arch_kwargs.find("maxScalarizeI1VectorSize");
+    options.maxScalarizeI1VectorSize =
+        it2 != arch_kwargs.end() ? std::stoll(it2->second) : 128;
+  }
   it = arch_kwargs.find("deallocAfterLastUse");
   options.deallocAfterLastUse =
       (it == arch_kwargs.end()) || !it->second.compare(TRUE);
   it = arch_kwargs.find("deallocChunkBytes");
   options.deallocChunkBytes =
       (it != arch_kwargs.end()) ? std::stoll(it->second) : 0;
+
+  // Debug tooling (all optional, off by default).
+  auto isTrue = [&](const char *key) {
+    auto f = arch_kwargs.find(key);
+    return f != arch_kwargs.end() && !f->second.compare(TRUE);
+  };
+  options.injectProgressPrints = isTrue("injectProgressPrints");
+  options.printArgPointers = isTrue("printArgPointers");
+  options.injectMemrefPrint = isTrue("injectMemrefPrint");
+  it = arch_kwargs.find("memrefPrintNumValues");
+  if (it != arch_kwargs.end())
+    options.memrefPrintNumValues = std::stoll(it->second);
 }
 
 namespace mlir {

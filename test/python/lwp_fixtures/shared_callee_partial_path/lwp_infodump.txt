@@ -1,0 +1,5 @@
+Location 10 corresponds to ID 1 | Collected ops: func.func @kernel
+Location 20 corresponds to ID 2 | Collected ops: func.func @caller_2
+Location 30 corresponds to ID 3 | Collected ops: func.func @caller_3
+Location 40 corresponds to ID 4 | Collected ops: func.func @shared_helper
+Location 50 corresponds to ID 5 | Collected ops: func.func @child

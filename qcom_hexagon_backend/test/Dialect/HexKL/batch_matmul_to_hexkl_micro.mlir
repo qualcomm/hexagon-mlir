@@ -1,12 +1,3 @@
-//===- batch_matmul_to_hexkl_micro.mlir -----------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s --pass-pipeline='builtin.module(func.func(matmul-to-hexkl))' | FileCheck %s
 
 // CHECK-LABEL: func.func @batch_matmul_fun

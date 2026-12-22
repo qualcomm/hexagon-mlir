@@ -160,12 +160,10 @@ struct HoistPartialFillPattern final : public OpRewritePattern<linalg::FillOp> {
       return failure();
 
     auto allocType = cast<MemRefType>(allocOp->getResult(0).getType());
-    if (!allocType.hasStaticShape())
-      return failure();
-    if (allocType.getRank() != 1)
+    if (!allocType.hasStaticShape() || allocType.getRank() != 1)
       return failure();
 
-    int64_t N = allocType.getShape()[0]; // nosemgrep: reusable-workflows.semgrep_rules.cxx.rabv.check.array-access-before-reject-bounds-check,reusable-workflows.semgrep_rules.cxx.rabv.check.array-access-before-allow-bounds-check
+    int64_t N = allocType.getShape()[0];
 
     Block *fillBlock = fillOp->getBlock();
     if (allocOp->getBlock() == fillBlock)

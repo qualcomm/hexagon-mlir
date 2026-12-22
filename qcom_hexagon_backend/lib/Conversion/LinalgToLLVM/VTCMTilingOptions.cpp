@@ -15,6 +15,10 @@
 #include "hexagon/Common/Common.h"
 #include "hexagon/Conversion/LinalgToLLVM/Common.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
 
@@ -311,10 +315,86 @@ SmallVector<unsigned> calculateTileSizeLowerBounds(linalg::LinalgOp op) {
   DBG("-> Lower bounds: {" << toString(lowerBounds) << "}");
   return lowerBounds;
 }
+
+bool isPureElementwiseGeneric(linalg::GenericOp op) {
+  if (!op.hasPureTensorSemantics() || !op->getNumResults())
+    return false;
+
+  for (auto iterType : op.getIteratorTypesArray())
+    if (iterType != utils::IteratorType::parallel)
+      return false;
+
+  for (AffineMap map : op.getIndexingMapsArray())
+    if (!map.isIdentity())
+      return false;
+
+  return true;
+}
+
+bool reachesOnlyTerminalUses(Value value, llvm::DenseSet<Value> &visited) {
+  if (!visited.insert(value).second)
+    return true;
+
+  for (OpOperand &use : value.getUses()) {
+    Operation *owner = use.getOwner();
+
+    if (isa<bufferization::MaterializeInDestinationOp, func::ReturnOp>(owner))
+      continue;
+
+    if (auto castOp = dyn_cast<tensor::CastOp>(owner)) {
+      if (!reachesOnlyTerminalUses(castOp.getResult(), visited))
+        return false;
+      continue;
+    }
+
+    if (auto sliceOp = dyn_cast<tensor::ExtractSliceOp>(owner)) {
+      if (!reachesOnlyTerminalUses(sliceOp.getResult(), visited))
+        return false;
+      continue;
+    }
+
+    if (auto expandOp = dyn_cast<tensor::ExpandShapeOp>(owner)) {
+      if (!reachesOnlyTerminalUses(expandOp.getResult(), visited))
+        return false;
+      continue;
+    }
+
+    if (auto collapseOp = dyn_cast<tensor::CollapseShapeOp>(owner)) {
+      if (!reachesOnlyTerminalUses(collapseOp.getResult(), visited))
+        return false;
+      continue;
+    }
+
+    if (auto insertOp = dyn_cast<tensor::InsertSliceOp>(owner)) {
+      if (use.getOperandNumber() != 0)
+        return false;
+      if (!reachesOnlyTerminalUses(insertOp.getResult(), visited))
+        return false;
+      continue;
+    }
+
+    return false;
+  }
+
+  return true;
+}
 } // namespace
 
 namespace mlir {
 namespace hexagon {
+
+bool isTerminalElementwiseGeneric(linalg::GenericOp op) {
+  if (!isPureElementwiseGeneric(op))
+    return false;
+
+  for (Value result : op->getResults()) {
+    llvm::DenseSet<Value> visited;
+    if (!reachesOnlyTerminalUses(result, visited))
+      return false;
+  }
+
+  return true;
+}
 
 // To calculate the tile size for a linalg op such that it fits in vtcm.
 //

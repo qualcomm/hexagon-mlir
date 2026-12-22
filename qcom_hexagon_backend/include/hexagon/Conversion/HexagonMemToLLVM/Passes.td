@@ -1,12 +1,3 @@
-//===- Passes.td - HexagonMem to LLVM passes ---------------*- tablegen -*-===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 #ifndef HEXAGON_CONVERSION_HEXAGONMEMTOLLVM_PASSES_TD
 #define HEXAGON_CONVERSION_HEXAGONMEMTOLLVM_PASSES_TD
 
@@ -33,7 +24,7 @@ def HexagonMemToLLVM : Pass<"hexagonmem-to-llvm", "mlir::ModuleOp"> {
   let options = [
     Option<"device_type", "device-type", "std::string",
            /*default=*/"\"hexagon\"",
-           "Target device type for backend-specific lowering">
+           "Target device type (only hexagon is supported) for backend-specific lowering">
   ];
 }
 

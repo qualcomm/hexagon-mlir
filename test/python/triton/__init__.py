@@ -21,9 +21,9 @@ KB = 1024
 MB = 1024**2
 GB = 1024**3
 
-T = int(os.environ.get("NUM_THREADS", "1"))
+T = 1
 
-C = int(os.environ.get("NUM_CORES", "1"))
+C = 1
 
 DTYPE_STR = {
     torch.float16: "f16",

@@ -1,12 +1,3 @@
-# ===- conftest.py ---------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 import os
 import pytest
 
@@ -56,7 +47,7 @@ def pytest_addoption(parser):
         action="store_true",
         default=False,
         help="Execute a .so already staged on device (skip all adb push). "
-        "Set GEMMA4_DEVICE_DIR to the on-device path and GEMMA4_LOCAL_DIR to the "
+        "Set GEMMA_DEVICE_DIR to the on-device path and GEMMA_LOCAL_DIR to the "
         "local run directory where input .raw files and the .so live.",
     )
     parser.addoption(
@@ -93,6 +84,47 @@ def pytest_addoption(parser):
         type=str,
         default=None,
         help="JSON file containing top-level Gemma options.",
+    )
+
+    # ── x86 executor options ──────────────────────────────────────────────────
+    parser.addoption(
+        "--x86-out-dir",
+        type=str,
+        default=None,
+        help="Output directory for x86 build artifacts.",
+    )
+    parser.addoption(
+        "--x86-ir-dump-dir",
+        type=str,
+        default=None,
+        help="Directory to write per-stage IR dumps (x86 lowering).",
+    )
+    parser.addoption(
+        "--x86-run-log", type=str, default=None, help="Path for the x86 execution log."
+    )
+    parser.addoption(
+        "--inject-io-print",
+        action="store_true",
+        default=False,
+        help="Inject --print-func-io pass during x86 lowering.",
+    )
+    parser.addoption(
+        "--inject-io-print-num-values",
+        type=int,
+        default=10,
+        help="Number of values to print at start/end of each memref (default 10).",
+    )
+    parser.addoption(
+        "--max-new-tokens",
+        type=int,
+        default=50,
+        help="Maximum number of new tokens to generate in autoregressive mode (default 50).",
+    )
+    parser.addoption(
+        "--x86-num-output-values",
+        type=int,
+        default=8,
+        help="Number of output values to print after execution (default 8).",
     )
 
 
@@ -160,7 +192,7 @@ def linalg_file(request):
 def weights_file(request):
     v = request.config.getoption("--weights")
     if v is None:
-        v = os.environ.get("GEMMA4_WEIGHTS")
+        v = os.environ.get("GEMMA_WEIGHTS")
     return v
 
 
@@ -168,7 +200,7 @@ def weights_file(request):
 def metadata_file(request):
     v = request.config.getoption("--metadata")
     if v is None:
-        v = os.environ.get("GEMMA4_METADATA")
+        v = os.environ.get("GEMMA_METADATA")
     return v
 
 
@@ -183,3 +215,46 @@ def tokenizer_dir(request):
 @pytest.fixture
 def gemma_options_file(request):
     return request.config.getoption("--gemma-options")
+
+
+def _opt_or_env(request, option: str, env: str):
+    v = request.config.getoption(option)
+    return os.environ.get(env) if v is None else v
+
+
+# ── x86 executor fixtures ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def x86_out_dir(request):
+    return _opt_or_env(request, "--x86-out-dir", "X86_OUT_DIR")
+
+
+@pytest.fixture
+def x86_ir_dump_dir(request):
+    return _opt_or_env(request, "--x86-ir-dump-dir", "X86_IR_DUMP_DIR")
+
+
+@pytest.fixture
+def x86_run_log(request):
+    return _opt_or_env(request, "--x86-run-log", "X86_RUN_LOG")
+
+
+@pytest.fixture
+def x86_inject_io_print(request):
+    return request.config.getoption("--inject-io-print")
+
+
+@pytest.fixture
+def x86_io_print_num_values(request):
+    return request.config.getoption("--inject-io-print-num-values")
+
+
+@pytest.fixture
+def x86_num_output_values(request):
+    return request.config.getoption("--x86-num-output-values")
+
+
+@pytest.fixture
+def max_new_tokens(request):
+    return request.config.getoption("--max-new-tokens")

@@ -38,6 +38,11 @@
   EXTERNAL_MODULE = get_module_##NAME(CONTEXT);                                \
   addModToCandidates(EXTERNAL_MODULE, MODULE_CANDIDATES);
 
+#define ADD_MODULE_CAND_FORCED(NAME, CONTEXT, EXTERNAL_MODULE,                 \
+                               MODULE_CANDIDATES, FORCE_LIST)                  \
+  EXTERNAL_MODULE = get_module_##NAME(CONTEXT);                                \
+  FORCE_LIST.push_back(EXTERNAL_MODULE.get());                                 \
+  addModToCandidates(EXTERNAL_MODULE, MODULE_CANDIDATES);
 
 void condLinkModules(
     llvm::Linker &linker, const std::set<llvm::Module *> &modulesToLink,
@@ -73,11 +78,13 @@ INIT_MODULE(HexagonBuffer);
 INIT_MODULE(HexagonBufferAlias);
 INIT_MODULE(HexagonCAPI);
 INIT_MODULE(PrintRuntimeDSP);
+INIT_MODULE(HexagonVAMap);
 INIT_MODULE(RuntimeDMA);
 INIT_MODULE(UserDMA);
 #ifdef HEXAGON_MLIR_ENABLE_HEXKL_RUNTIME
 INIT_MODULE(HexKLAPI);
 INIT_MODULE(HMXMicroDaemon);
+INIT_MODULE(HVXLayoutTransformFunctions);
 #endif
 
 // collectFuncsInMod collects the functions in the passed module. We distinguish
@@ -181,6 +188,7 @@ void mlir::Hexagon::Translate::linkRuntimeModules(
   std::map<llvm::Module *, std::unique_ptr<llvm::Module>> moduleCandidates;
 
   std::unique_ptr<llvm::Module> otherModule;
+  llvm::Module *hmxMicroDaemonModule = nullptr;
   auto it = options_map.find("device_type");
   std::string device_type = (it != options_map.end()) ? it->second : "hexagon";
 #ifndef HEXAGON_MLIR_ENABLE_HEXKL_RUNTIME
@@ -189,6 +197,7 @@ void mlir::Hexagon::Translate::linkRuntimeModules(
     llvm::report_fatal_error(
         "enableHexKL requires a build configured with HEXKL_ROOT");
 #endif
+  std::vector<llvm::Module *> forceLinkModules;
   ADD_MODULE_CAND(IntrinsicsHVX, ctx, otherModule, moduleCandidates);
   ADD_MODULE_CAND(IntrinsicsF8E4M3Fstar, ctx, otherModule, moduleCandidates);
   if (device_type == "hexagon") {
@@ -198,17 +207,24 @@ void mlir::Hexagon::Translate::linkRuntimeModules(
     ADD_MODULE_CAND(HexagonBufferAlias, ctx, otherModule, moduleCandidates);
     ADD_MODULE_CAND(HexagonCAPI, ctx, otherModule, moduleCandidates);
     ADD_MODULE_CAND(PrintRuntimeDSP, ctx, otherModule, moduleCandidates);
+    ADD_MODULE_CAND(HexagonVAMap, ctx, otherModule, moduleCandidates);
     ADD_MODULE_CAND(RuntimeDMA, ctx, otherModule, moduleCandidates);
 #ifdef HEXAGON_MLIR_ENABLE_HEXKL_RUNTIME
     // HMXMicroDaemon: dedicated-HMX daemon used by the HexKL micro-op
     // matmul path (hexKLMode="micro-daemon"). Conditionally pulled in.
-    ADD_MODULE_CAND(HexKLAPI, ctx, otherModule, moduleCandidates);
-    ADD_MODULE_CAND(HMXMicroDaemon, ctx, otherModule, moduleCandidates);
+    otherModule = get_module_HMXMicroDaemon(ctx);
+    hmxMicroDaemonModule = otherModule.get();
+    addModToCandidates(otherModule, moduleCandidates);
+    ADD_MODULE_CAND(HVXLayoutTransformFunctions, ctx, otherModule,
+                    moduleCandidates);
 #endif
   } else {
     llvm::report_fatal_error(llvm::Twine("Unsupported device_type: '") +
-                             device_type + "'.");
+                             device_type + "'. Expected 'hexagon'.");
   }
+#ifdef HEXAGON_MLIR_ENABLE_HEXKL_RUNTIME
+  ADD_MODULE_CAND(HexKLAPI, ctx, otherModule, moduleCandidates);
+#endif
   ADD_MODULE_CAND(UserDMA, ctx, otherModule, moduleCandidates);
 
   llvm::Linker linker(*module);
@@ -223,6 +239,14 @@ void mlir::Hexagon::Translate::linkRuntimeModules(
   // we add module to the modules link just temporarily to
   // detect its external module dependencies
   std::set<llvm::Module *> modulesToLink = {mainModule};
+  auto hexklModeIt = options_map.find("hexKLMode");
+  if (hmxMicroDaemonModule != nullptr && hexklModeIt != options_map.end() &&
+      hexklModeIt->second == "micro-daemon")
+    modulesToLink.insert(hmxMicroDaemonModule);
+  // Seed force-linked modules so they (and their transitive dependencies)
+  // are included regardless of whether mainModule references them.
+  for (llvm::Module *m : forceLinkModules)
+    modulesToLink.insert(m);
   getDependentCandidates(modulesToLink, definingMod, declsInMod);
   modulesToLink.erase(mainModule);
 

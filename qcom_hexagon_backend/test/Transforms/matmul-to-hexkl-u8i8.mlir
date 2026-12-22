@@ -1,12 +1,3 @@
-//===- matmul-to-hexkl-u8i8.mlir ------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -split-input-file \
 // RUN:   --pass-pipeline='builtin.module(func.func(matmul-to-hexkl{mode=micro}))' \
 // RUN:   | FileCheck %s
@@ -318,3 +309,147 @@ func.func @matmul_i8_extui_i16(
   %out = linalg.matmul ins(%a, %narrow : tensor<64x32xi8>, tensor<32x32xi8>) outs(%out_empty : tensor<64x32xi32>) -> tensor<64x32xi32>
   return %out : tensor<64x32xi32>
 }
+
+// -----
+
+// Preferred QK lowering: when the lhs is exactly trunc(Q8 - 128), and the
+// signed-dot result is immediately corrected by (128 - q8_zero) * sum(K), use
+// Q8 as the HMX u8 operand directly.  The pass recovers q8_zero and emits
+// raw - q8_zero * sum(K), without retaining signedness-related 128 arithmetic.
+func.func @matmul_i8_recover_unsigned_q(
+    %q8: tensor<64x32xi32>, %q8_zero: tensor<64xi32>,
+    %b_u8: tensor<32x32xi8>) -> tensor<64x32xi32> {
+  %c0 = arith.constant 0 : i32
+  %c128 = arith.constant 128 : i32
+  %q_fill = linalg.fill ins(%c128 : i32) outs(%q8 : tensor<64x32xi32>)
+      -> tensor<64x32xi32>
+  %q_centered = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%q8, %q_fill : tensor<64x32xi32>, tensor<64x32xi32>)
+      outs(%q8 : tensor<64x32xi32>) {
+    ^bb0(%in: i32, %bias: i32, %out: i32):
+      %v = arith.subi %in, %bias : i32
+      linalg.yield %v : i32
+  } -> tensor<64x32xi32>
+  %q_empty = tensor.empty() : tensor<64x32xi8>
+  %q_signed = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%q_centered : tensor<64x32xi32>) outs(%q_empty : tensor<64x32xi8>) {
+    ^bb0(%in: i32, %out: i8):
+      %v = arith.trunci %in : i32 to i8
+      linalg.yield %v : i8
+  } -> tensor<64x32xi8>
+  %wide_empty = tensor.empty() : tensor<32x32xi32>
+  %wide = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%b_u8 : tensor<32x32xi8>) outs(%wide_empty : tensor<32x32xi32>) {
+    ^bb0(%in: i8, %out: i32):
+      %v = arith.extui %in : i8 to i32
+      linalg.yield %v : i32
+  } -> tensor<32x32xi32>
+  %k_fill = linalg.fill ins(%c128 : i32) outs(%wide_empty : tensor<32x32xi32>)
+      -> tensor<32x32xi32>
+  %k_centered = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%wide, %k_fill : tensor<32x32xi32>, tensor<32x32xi32>)
+      outs(%wide_empty : tensor<32x32xi32>) {
+    ^bb0(%in: i32, %bias: i32, %out: i32):
+      %v = arith.subi %in, %bias : i32
+      linalg.yield %v : i32
+  } -> tensor<32x32xi32>
+  %sum_empty = tensor.empty() : tensor<32xi32>
+  %sum_init = linalg.fill ins(%c0 : i32) outs(%sum_empty : tensor<32xi32>)
+      -> tensor<32xi32>
+  %sum = linalg.reduce ins(%k_centered : tensor<32x32xi32>)
+      outs(%sum_init : tensor<32xi32>) dimensions = [0]
+      (%in: i32, %init: i32) {
+    %v = arith.addi %in, %init : i32
+    linalg.yield %v : i32
+  }
+  %k_empty = tensor.empty() : tensor<32x32xi8>
+  %k = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%k_centered : tensor<32x32xi32>) outs(%k_empty : tensor<32x32xi8>) {
+    ^bb0(%in: i32, %out: i8):
+      %v = arith.trunci %in : i32 to i8
+      linalg.yield %v : i8
+  } -> tensor<32x32xi8>
+  %sum_bcast_empty = tensor.empty() : tensor<64x32xi32>
+  %sum_bcast = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%sum : tensor<32xi32>) outs(%sum_bcast_empty : tensor<64x32xi32>) {
+    ^bb0(%in: i32, %out: i32):
+      linalg.yield %in : i32
+  } -> tensor<64x32xi32>
+  %factor_rows_empty = tensor.empty() : tensor<64xi32>
+  %factor_128 = linalg.fill ins(%c128 : i32) outs(%factor_rows_empty : tensor<64xi32>)
+      -> tensor<64xi32>
+  %factor_rows = linalg.generic {
+      indexing_maps = [affine_map<(d0) -> (d0)>,
+                       affine_map<(d0) -> (d0)>,
+                       affine_map<(d0) -> (d0)>],
+      iterator_types = ["parallel"]}
+      ins(%factor_128, %q8_zero : tensor<64xi32>, tensor<64xi32>)
+      outs(%factor_rows_empty : tensor<64xi32>) {
+    ^bb0(%bias: i32, %zp: i32, %out: i32):
+      %v = arith.subi %bias, %zp : i32
+      linalg.yield %v : i32
+  } -> tensor<64xi32>
+  %factor = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%factor_rows : tensor<64xi32>) outs(%q8 : tensor<64x32xi32>) {
+    ^bb0(%in: i32, %out: i32):
+      linalg.yield %in : i32
+  } -> tensor<64x32xi32>
+  %correction = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%factor, %sum_bcast : tensor<64x32xi32>, tensor<64x32xi32>)
+      outs(%factor : tensor<64x32xi32>) {
+    ^bb0(%factor_in: i32, %sum_in: i32, %out: i32):
+      %v = arith.muli %factor_in, %sum_in : i32
+      linalg.yield %v : i32
+  } -> tensor<64x32xi32>
+  %out_empty = tensor.empty() : tensor<64x32xi32>
+  %raw = linalg.matmul ins(%q_signed, %k : tensor<64x32xi8>, tensor<32x32xi8>)
+      outs(%out_empty : tensor<64x32xi32>) -> tensor<64x32xi32>
+  %out = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%raw, %correction : tensor<64x32xi32>, tensor<64x32xi32>)
+      outs(%out_empty : tensor<64x32xi32>) {
+    ^bb0(%raw_in: i32, %correction_in: i32, %out: i32):
+      %v = arith.addi %raw_in, %correction_in : i32
+      linalg.yield %v : i32
+  } -> tensor<64x32xi32>
+  return %out : tensor<64x32xi32>
+}
+
+// CHECK-LABEL: func.func @matmul_i8_recover_unsigned_q
+// The HMX lhs comes from Q8 directly; no xori signedness adapter is emitted.
+// CHECK-NOT:   arith.xori
+// CHECK:       %[[Q8:.*]] = linalg.generic {{.*}} ins(%arg0 : tensor<64x32xi32>)
+// CHECK:       %[[HMX:.*]] = hexkl.matmul ins(%[[Q8]], %{{.*}} : tensor<64x32xi8>, tensor<32x32xi8>)
+// The only remaining correction is q8_zero * sum(K), subtracted from HMX.
+// CHECK:       arith.muli
+// CHECK:       arith.subi

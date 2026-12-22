@@ -8,7 +8,6 @@
 # ===------------------------------------------------------------------------===
 
 import json
-import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -44,7 +43,7 @@ class HexagonProfiler:
         if missing_vars:
             raise RuntimeError(
                 f"Missing required environment variables: {', '.join(missing_vars)}. "
-                "Please source local_env.sh before running."
+                "Please source scripts/set_local_env.sh before running."
             )
 
         self.ANDROID_HOST = knobs.hexagon.android_host
@@ -69,13 +68,15 @@ class HexagonProfiler:
     ):
         try:
             if adb:
-                cmd = ["adb", "-H", self.ANDROID_HOST, "-s", self.ANDROID_SERIAL,
-                       *shlex.split(command)]
+                full_command = (
+                    f"adb -H {self.ANDROID_HOST} -s {self.ANDROID_SERIAL} {command}"
+                )
             else:
-                cmd = shlex.split(command)
-            print(f"Running: {shlex.join(cmd)}", flush=True)
+                full_command = command
+            print(f"Running: {full_command}", flush=True)
             return subprocess.run(
-                cmd,
+                full_command,
+                shell=True,
                 check=True,
                 capture_output=capture_output,
                 text=text,

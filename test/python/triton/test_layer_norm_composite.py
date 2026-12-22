@@ -115,10 +115,10 @@ def test_layer_norm_composite(num_cols, dtype):
         enableCompositeOps=True,
         enableMultiThreading=True,
         enableVectorAccumulatorForReduction=True,
-        enableVTCMTiling=False,
-        enableConvertToHexagonmem=False,
-        enableHexagonmemCopyToDMA=False,
-        enableDoubleBuffering=False,
+        enableVTCMTiling=True,
+        enableConvertToHexagonmem=True,
+        enableHexagonmemCopyToDMA=True,
+        enableDoubleBuffering=True,
     )
 
     reference = torch.nn.functional.layer_norm(

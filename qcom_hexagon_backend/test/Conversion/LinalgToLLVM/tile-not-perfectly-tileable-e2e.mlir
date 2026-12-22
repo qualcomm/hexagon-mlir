@@ -1,12 +1,3 @@
-//===- tile-not-perfectly-tileable-e2e.mlir -------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt -split-input-file %s -linalg-to-llvm="split-tiling-range=false enable-split-reduction=false" | FileCheck %s
 
 #map = affine_map<(d0,d1) -> (d0,d1)>

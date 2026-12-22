@@ -116,6 +116,18 @@ LogicalResult CroutonToMemrefOp::verify() {
   return verifyTypeCompatibility(getOperation(), memrefType, croutonType);
 }
 
+LogicalResult MapPAToVAOp::verify() {
+  auto memrefType = llvm::cast<MemRefType>(getResult().getType());
+  if (!memrefType.hasStaticShape())
+    return emitOpError("requires a statically shaped result memref to compute "
+                       "the mapped size in bytes, but got ")
+           << memrefType;
+  if (!memrefType.getElementType().isIntOrFloat())
+    return emitOpError("requires an integer or float element type, but got ")
+           << memrefType.getElementType();
+  return success();
+}
+
 //===----------------------------------------------------------------------===//
 // ODS-Generated Declarations
 //===----------------------------------------------------------------------===//

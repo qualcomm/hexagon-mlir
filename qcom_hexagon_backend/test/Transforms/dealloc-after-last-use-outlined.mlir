@@ -1,12 +1,3 @@
-//===- dealloc-after-last-use-outlined.mlir -------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // Synthetic input (hand-written, NOT produced by any tool).
 //
 // Reproduces the reported buffer-lifetime shape that crosses outlined calls:

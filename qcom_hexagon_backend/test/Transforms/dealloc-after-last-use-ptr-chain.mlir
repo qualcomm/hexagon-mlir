@@ -1,12 +1,3 @@
-//===- dealloc-after-last-use-ptr-chain.mlir ------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // Tests for two dealloc-placement fixes in HexagonDeallocAfterLastUsePass:
 //
 //  1. extract_aligned_pointer_as_index / llvm.call pointer chain:

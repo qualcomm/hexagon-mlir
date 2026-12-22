@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {"id": 1, "total_cyc": 50, "count": 2, "parent_ids": []},
+    {"id": 2, "total_cyc": 22, "count": 4, "parent_ids": [3, 4]},
+    {"id": 3, "total_cyc": 12, "count": 2, "parent_ids": [1]},
+    {"id": 4, "total_cyc": 18, "count": 2, "parent_ids": [1]}
+  ],
+  "metadata": {
+    "lwp": {
+      "record_format": "aggregate_cycles_v1",
+      "capture_complete": true
+    }
+  }
+}

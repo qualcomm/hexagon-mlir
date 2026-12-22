@@ -1,4 +1,3 @@
-While we have open‑sourced Hexagon‑MLIR to provide early access, we are not accepting external code contributions or pull requests at this time. We plan to accept external PRs soon. We will announce when we accept contributions.
-
-If you would like to contact us for support or to provide suggestions, you may reach us via email at
-[hexagon-mlir.support@qti.qualcomm.com](mailto:hexagon-mlir.support@qti.qualcomm.com).
+While we have open‑sourced Hexagon‑MLIR to provide early access, we are not accepting external code contributions
+or pull requests at this time. We warmly welcome issues, bug reports, and feature requests—your feedback will help shape priorities as we improve functionality,
+performance, and robustness. We’ll revisit opening to external PRs once core APIs/IR stabilize and our CI/review processes are in place.

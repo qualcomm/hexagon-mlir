@@ -1,12 +1,3 @@
-//===- specialize-tanh-gelu-f16.mlir --------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -specialize-transcendentals -canonicalize | FileCheck %s
 
 // Test that the pass matches tanh expanded with f16 precision-promotion casts.

@@ -1,12 +1,3 @@
-# ===- test_gemma_from_obj.py ----------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """
 Run a pre-compiled Gemma kernel (.o) on Hexagon (the --from-obj flow).
 
@@ -14,10 +5,13 @@ This is the only flow driven by run_gemma.py (its run_on_device step invokes
 this module directly with --from-obj). All paths come from pytest flags (set by
 the driver); a few knobs are read from the environment:
 
-  GEMMA4_OBJ                .o to run (falls back to the --linalg-derived name)
-  GEMMA4_LINALG             linalg .mlir the .o was lowered from (return sig only)
-  GEMMA4_PROMPTS            comma-separated prompts for embedding mode
-  GEMMA4_NO_INPUTS=1        fabricate synthetic inputs on device
+  GEMMA_OBJ                .o to run (falls back to the --linalg-derived name)
+  GEMMA_LINALG             linalg .mlir the .o was lowered from (return sig only)
+  GEMMA_PROMPTS            comma-separated prompts for embedding mode
+  GEMMA_NO_INPUTS=1        fabricate synthetic inputs on device
+  GEMMA_EXISTING_DEVICE_DIR  run id of an existing /data/local/tmp/<id> dir whose
+                            input .raw files are reused instead of pushed again
+                            (set by run_gemma.py --use-existing-device-dir)
 
 Steps: StableHLO launcher builds wrapper -> obj->so link -> (optional) execute
 on device -> decode.
@@ -26,7 +20,7 @@ Inputs come from one of two real-input sources, or are generated synthetically
 on device:
   --inputs-dir DIR   pre-generated _mlir_ciface_main_t{i}.raw + manifest.json
   (default)          tokenizer + weights via _build_inputs() from a prompt
-  GEMMA4_NO_INPUTS=1 syntheticInputs=True (wrapper fabricates inputs on device)
+  GEMMA_NO_INPUTS=1 syntheticInputs=True (wrapper fabricates inputs on device)
 
 The function @main operands are assembled in StableHLO export order from
 forward.meta: constants, named parameters, and flattened runtime inputs.
@@ -39,7 +33,7 @@ import torch
 from gemma_options import GemmaOptions
 
 # Paths are supplied at runtime via pytest flags (--linalg/--weights/--metadata/
-# --tokenizer-dir) or the matching GEMMA4_* env vars; there are no built-in
+# --tokenizer-dir) or the matching GEMMA_* env vars; there are no built-in
 # defaults. They are populated in the test body from those flags.
 LINALG_FILE = None
 WEIGHTS_FILE = None
@@ -76,7 +70,7 @@ def _uses_decode_embedding_rows() -> bool:
 
 
 def _find_forward_meta() -> Path:
-    explicit_path = os.environ.get("GEMMA4_FORWARD_META")
+    explicit_path = os.environ.get("GEMMA_FORWARD_META")
     candidates = [Path(explicit_path)] if explicit_path else []
     if METADATA_FILE is not None:
         candidates.extend(
@@ -130,6 +124,49 @@ def _main_argument_count(linalg_path: Path) -> int:
         elif depth == 1 and not character.isspace():
             has_argument = True
     raise ValueError(f"Unterminated func.func @main signature in {linalg_path}")
+
+
+def _packed_parameter_specs() -> dict[str, tuple[tuple[int, ...], torch.dtype]]:
+    """Return {parameter name: (stored shape, stored dtype)} for prepacked weights.
+
+    Prepacked weights (run_gemma.py --prepack) are fed to @main in their packed
+    layout, so they no longer match the original forward.meta signature.
+    """
+    plan_path = os.environ.get("GEMMA_PACKED_PLAN")
+    if not plan_path:
+        return {}
+    plan = json.loads(Path(plan_path).read_text())
+    return {
+        entry["tensor_name"]: (
+            tuple(entry["stored_shape"]),
+            getattr(torch, entry["stored_dtype"]),
+        )
+        for entry in plan["tensors"]
+        if entry.get("binding", "replace") == "replace"
+    }
+
+
+def _appended_packed_specs() -> list[tuple[int, str, tuple[int, ...], torch.dtype]]:
+    """Return (argument index, archive name, shape, dtype) of appended packed args.
+
+    A shared FP32 weight (tied embedding / lm_head) keeps its original @main
+    argument; the compiler appends one extra packed FP16 argument after all
+    forward.meta inputs. Entries are sorted by argument index.
+    """
+    plan_path = os.environ.get("GEMMA_PACKED_PLAN")
+    if not plan_path:
+        return []
+    plan = json.loads(Path(plan_path).read_text())
+    return sorted(
+        (
+            entry["packed_argument_index"],
+            entry["packed_tensor_name"],
+            tuple(entry["stored_shape"]),
+            getattr(torch, entry["stored_dtype"]),
+        )
+        for entry in plan["tensors"]
+        if entry.get("binding") == "append"
+    )
 
 
 def _runtime_inputs(
@@ -223,6 +260,7 @@ def _assemble_program_inputs(
 
     inputs = []
     selected_row_parameters = set()
+    packed_specs = _packed_parameter_specs()
     for argument_index, (location, signature) in enumerate(zip(locations, signatures)):
         kind = location["type_"]
         if kind == "constant":
@@ -266,7 +304,9 @@ def _assemble_program_inputs(
 
         expected_shape = tuple(signature["shape"])
         expected_dtype = getattr(torch, signature["dtype"])
-        if (
+        if kind == "parameter" and location["name"] in packed_specs:
+            expected_shape, expected_dtype = packed_specs[location["name"]]
+        elif (
             kind == "parameter"
             and row_selected_decode
             and location["name"] in row_parameters
@@ -288,6 +328,21 @@ def _assemble_program_inputs(
             "Decode row-input mode did not find both embedding parameters: "
             f"{sorted(selected_row_parameters)}"
         )
+    for index, name, shape, dtype in _appended_packed_specs():
+        if index != len(inputs):
+            raise ValueError(
+                f"Appended packed argument {name!r} expects @main index {index}, "
+                f"but {len(inputs)} inputs precede it"
+            )
+        if name not in state_dict:
+            raise KeyError(f"Appended packed tensor {name!r} is missing from weights")
+        tensor = state_dict[name]
+        if tuple(tensor.shape) != shape or tensor.dtype != dtype:
+            raise ValueError(
+                f"@main argument {index} (appended packed, {name}): expected "
+                f"{shape} {dtype}, got {tuple(tensor.shape)} {tensor.dtype}"
+            )
+        inputs.append(tensor.contiguous())
     return inputs
 
 
@@ -297,10 +352,12 @@ def _validate_program_inputs(
     locations = forward_meta["input_locations"]
     signatures = forward_meta["input_signature"]
     linalg_count = _main_argument_count(linalg_path)
-    if len(locations) != linalg_count:
+    appended = _appended_packed_specs()
+    if len(locations) + len(appended) != linalg_count:
         raise ValueError(
-            f"forward.meta describes {len(locations)} @main inputs, but "
-            f"{linalg_path} has {linalg_count}"
+            f"forward.meta describes {len(locations)} @main inputs plus "
+            f"{len(appended)} appended packed inputs, but {linalg_path} has "
+            f"{linalg_count}"
         )
     if len(inputs) != linalg_count:
         raise ValueError(
@@ -312,6 +369,7 @@ def _validate_program_inputs(
         "language_model.embed_tokens_per_layer.weight",
     }
     row_selected_decode = _uses_decode_embedding_rows()
+    packed_specs = _packed_parameter_specs()
     for argument_index, (tensor, location, signature) in enumerate(
         zip(inputs, locations, signatures)
     ):
@@ -323,6 +381,8 @@ def _validate_program_inputs(
         ):
             expected_shape = (expected_shape[-1],)
         expected_dtype = getattr(torch, signature["dtype"])
+        if location["type_"] == "parameter" and location["name"] in packed_specs:
+            expected_shape, expected_dtype = packed_specs[location["name"]]
         if tuple(tensor.shape) != expected_shape or tensor.dtype != expected_dtype:
             raise ValueError(
                 f"@main argument {argument_index} ({location['type_']}): "
@@ -346,11 +406,55 @@ def _build_inputs(input_ids_1d: list[int]) -> list[torch.Tensor]:
     )
 
 
+def _format_chat_prompt(tokenizer, text: str) -> str:
+    """Format `text` with the chat format of the model family the tokenizer is for.
+
+    The format lives in the model-specific export scripts
+    (gemma_torch_xla_export/model_*.py::format_chat_prompt). Those modules import
+    heavy model deps, so only the one matching the tokenizer is loaded.
+    """
+    import importlib
+    import sys
+
+    export_dir = str(Path(__file__).resolve().parent / "gemma_torch_xla_export")
+    if export_dir not in sys.path:
+        sys.path.append(export_dir)
+    is_gemma2 = "<start_of_turn>" in tokenizer.get_vocab()
+    if not is_gemma2:
+        return text
+    return importlib.import_module("model_gemma2_2b_it").format_chat_prompt(text)
+
+
+def _load_tokenizer():
+    """AutoTokenizer.from_pretrained, tolerating list-valued extra_special_tokens.
+
+    The 2B tokenizer_config.json stores extra_special_tokens as a JSON array,
+    but some transformers versions call .keys() on it expecting a dict. Coerce
+    a list to a dict while the tokenizer is loaded.
+    """
+    from transformers import AutoTokenizer
+    from transformers import tokenization_utils_base as tub
+
+    base = tub.PreTrainedTokenizerBase
+    original = getattr(base, "_set_model_specific_special_tokens", None)
+    if original is None:
+        return AutoTokenizer.from_pretrained(str(TOKENIZER_DIR))
+
+    def patched(self, special_tokens):
+        if isinstance(special_tokens, list):
+            special_tokens = {token: token for token in special_tokens}
+        return original(self, special_tokens)
+
+    base._set_model_specific_special_tokens = patched
+    try:
+        return AutoTokenizer.from_pretrained(str(TOKENIZER_DIR))
+    finally:
+        base._set_model_specific_special_tokens = original
+
+
 def _build_embedding_inputs(prompts: list[str]) -> list[torch.Tensor]:
     """Build embedding inputs and assemble all @main operands from forward.meta."""
-    from transformers import AutoTokenizer
-
-    tokenizer = AutoTokenizer.from_pretrained(str(TOKENIZER_DIR))
+    tokenizer = _load_tokenizer()
     enc = tokenizer(
         prompts,
         return_tensors="pt",
@@ -446,9 +550,9 @@ def test_gemma_from_obj(
     if tokenizer_dir is not None:
         TOKENIZER_DIR = Path(tokenizer_dir)
 
-    # The .o to run: GEMMA4_OBJ (set by the driver), required.
-    _obj_env = os.environ.get("GEMMA4_OBJ")
-    assert _obj_env, "GEMMA4_OBJ is not set — point it at a prebuilt kernel .o"
+    # The .o to run: GEMMA_OBJ (set by the driver), required.
+    _obj_env = os.environ.get("GEMMA_OBJ")
+    assert _obj_env, "GEMMA_OBJ is not set — point it at a prebuilt kernel .o"
     obj_path = Path(_obj_env)
 
     gemma_options = (
@@ -459,28 +563,28 @@ def test_gemma_from_obj(
     options = HexagonOptions().__dict__
     options.update(gemma_options.runtime_options())
     options["enableProgressPrints"] = True
-    # Synthetic inputs: fabricated on device by the wrapper. Unset GEMMA4_NO_INPUTS
+    # Synthetic inputs: fabricated on device by the wrapper. Unset GEMMA_NO_INPUTS
     # to push real inputs instead (from --inputs-dir or the tokenizer path below).
-    if os.environ.get("GEMMA4_NO_INPUTS", "0") != "0":
+    if os.environ.get("GEMMA_NO_INPUTS", "0") != "0":
         options["syntheticInputs"] = True
 
     # The entry function of the model is @main (the .o exports _mlir_ciface_main).
     func_name = "main"
 
     # The linalg used only for the @main return signature; must match the one
-    # the .o was lowered from. Prefer GEMMA4_LINALG, else the --linalg flag.
-    _meta_linalg = os.environ.get("GEMMA4_LINALG") or (
+    # the .o was lowered from. Prefer GEMMA_LINALG, else the --linalg flag.
+    _meta_linalg = os.environ.get("GEMMA_LINALG") or (
         str(LINALG_FILE) if LINALG_FILE is not None else None
     )
     assert (
         _meta_linalg
-    ), "No linalg for the return signature — set GEMMA4_LINALG or pass --linalg"
+    ), "No linalg for the return signature — set GEMMA_LINALG or pass --linalg"
     meta_linalg = Path(_meta_linalg)
 
-    assert obj_path.exists(), f"{obj_path} not found (GEMMA4_OBJ)"
+    assert obj_path.exists(), f"{obj_path} not found (GEMMA_OBJ)"
     assert meta_linalg.exists(), (
         f"{meta_linalg} not found — needed only for the return signature; "
-        f"set GEMMA4_LINALG to the linalg the .o was lowered from"
+        f"set GEMMA_LINALG to the linalg the .o was lowered from"
     )
 
     # Auto-detect the run mode from @main's return shape:
@@ -502,10 +606,10 @@ def test_gemma_from_obj(
         )
 
     # Prompts for embedding mode: cosine similarity is computed pairwise across
-    # them. Comma-separated via GEMMA4_PROMPTS; defaults to "dog", "cat".
+    # them. Comma-separated via GEMMA_PROMPTS; defaults to "dog", "cat".
     prompts = [
         p.strip()
-        for p in os.environ.get("GEMMA4_PROMPTS", "dog,cat").split(",")
+        for p in os.environ.get("GEMMA_PROMPTS", "dog,cat").split(",")
         if p.strip()
     ]
 
@@ -530,9 +634,12 @@ def test_gemma_from_obj(
         inputs = _build_embedding_inputs(prompts)
     else:
         print("Loading weights and building inputs...")
-        tokenizer = AutoTokenizer.from_pretrained(str(TOKENIZER_DIR))
-        prompt = "What is the capital of France?"
-        token_ids = tokenizer.encode(prompt)
+        tokenizer = _load_tokenizer()
+        prompt = _format_chat_prompt(
+            tokenizer, "What is the capital of France? Answer with one word only."
+        )
+        print(f"Prompt: {prompt!r}", flush=True)
+        token_ids = tokenizer.encode(prompt, add_special_tokens=False)
         inputs = _build_inputs(token_ids)
 
     forward_meta, _ = _load_forward_metadata()
@@ -554,6 +661,12 @@ def test_gemma_from_obj(
         "options": options,
         "cleanup_device_post_exec": False,
     }
+    existing_device_dir = os.environ.get("GEMMA_EXISTING_DEVICE_DIR")
+    if existing_device_dir:
+        # Inputs are already in /data/local/tmp/<id>: skip pushing them.
+        print(f"==> Reusing device dir: /data/local/tmp/{existing_device_dir}")
+        launcher_args["kernel_run_id"] = existing_device_dir
+        launcher_args["reuse_device_dir"] = True
 
     if compile_only:
         launcher.run_from_obj(**launcher_args, compile_only=True)
@@ -643,9 +756,13 @@ def test_gemma_from_obj(
     else:
         print(f"Next predicted token id: {next_token_id}")
     print(f"Logits shape: {logits.shape}, max: {last_logits.max():.4f}")
-    assert logits.shape == (
-        1,
-        SEQ_LEN,
-        262144,
-    ), f"Unexpected logits shape: {logits.shape}"
+    # Expected shape comes from the @main return type in the linalg file
+    # (gemma-2-2b: 2x128x256000) rather than a hardcode.
+    expected = _infer_return_shape(Path(str(linalg_file)))
+    expected_shape = tuple(expected) if expected else (BATCH_SIZE, SEQ_LEN)
+    assert (
+        tuple(logits.shape) == expected_shape
+        if expected
+        else tuple(logits.shape[:2]) == expected_shape
+    ), f"Unexpected logits shape: {logits.shape}, expected {expected_shape}"
     print("PASSED")

@@ -34,12 +34,11 @@ BLOCK_SIZE = NUM_ELEMENTS // NUM_THREADS
 ATOL_TANH_FP32 = 2e-3
 ATOL_TANH_FP16 = 1e-2
 
-# accurate path (use_tanh_approx=False): a direct port of the eager erf_sf
-# polynomial. Measured max abs error vs true erf is ~8e-4 (the polynomial peaks
-# near |x|=2 and at the 3.925 saturation clamp, plus on-device qf32 rounding),
-# so 1e-3 keeps headroom over that floor while still being tighter and more
-# eager-consistent than the tanh path. fp16 rounding near the +/-1 tails is
-# ~9.8e-4 (one fp16 ULP), so fp16 keeps the same 1e-2 as the tanh path.
+# accurate path (use_tanh_approx=False): Measured max abs error vs true erf is ~8e-4
+# (the polynomial peaks near |x|=2 and at the 3.925 saturation clamp, plus on-device
+# qf32 rounding), so 1e-3 keeps headroom over that floor while still being tighter and
+# more eager-consistent than the tanh path. fp16 rounding near the +/-1 tails is ~9.8e-4
+# (one fp16 ULP), so fp16 keeps the same 1e-2 as the tanh path.
 ATOL_ACCURATE_FP32 = 1e-3
 ATOL_ACCURATE_FP16 = 1e-2
 
@@ -66,10 +65,9 @@ def test_libd_erf(dtype, use_tanh_approx):
         offsets = (pid * BLOCK_SIZE) + tl.arange(0, BLOCK_SIZE)
         x = tl.load(x_ptr + offsets)
 
-        # erf has no native HVX symbol; libdevice.erf is either a tanh composite
-        # (perf) or the accurate eager erf_sf polynomial. Exercise it
-        # directly here so the shared-libdevice change is covered where it is
-        # implemented.
+        # erf has no native HVX symbol; libdevice.erf is a tanh composite (perf).
+        # Exercise it directly here so the shared-libdevice change is covered where it
+        # is implemented.
         output = libdevice.erf(x, use_tanh_approx=USE_TANH)
         tl.store(output_ptr + offsets, output)
 

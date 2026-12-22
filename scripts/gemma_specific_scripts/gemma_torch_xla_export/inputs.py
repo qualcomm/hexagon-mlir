@@ -1,12 +1,3 @@
-# ===- inputs.py -----------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """Input construction and workload variants for Gemma StableHLO export."""
 
 from __future__ import annotations
@@ -139,7 +130,7 @@ def prepare_inputs(
         args.batch_size,
         args.context_length,
     )
-    if args.model == "gemma3_300M":
+    if args.model in ("gemma3_300M", "gemma2_2b_it"):
         context_inputs = (
             context_inputs[0].to(dtype=torch.int32),
             context_inputs[1].to(dtype=torch.int32),

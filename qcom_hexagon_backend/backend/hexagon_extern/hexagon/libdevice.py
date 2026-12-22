@@ -208,9 +208,9 @@ def _erf_tanh_approx(x):
 
 @triton.jit
 def _erf_accurate(x):
-    # Accurate path: a direct port of the eager-mode erf kernel, so the triton
-    # erf is numerically consistent with torch.erf on device. Two Horner
-    # polynomials selected on
+    # Accurate path: a direct port of the eager-mode erf kernel, so
+    # the triton erf is numerically
+    # consistent with torch.erf on device. Two Horner polynomials selected on
     # |x|; coefficients are copied verbatim from the eager kernel. x is the
     # fp32-promoted input. Measured max abs error vs true erf is ~8e-4 (the
     # polynomial peaks near |x|=2 and the 3.925 saturation clamp, plus on-device
@@ -219,8 +219,8 @@ def _erf_accurate(x):
     # selects flush it); the erf() caller applies the shared NaN guard.
     x_abs = core.where(x < 0.0, -x, x)
     r_large_input = core.minimum(x_abs, 3.925)
-    # Horner (highest-degree coefficient first): r_large_coefficients evaluated
-    # by horner_evaluate.
+    # Horner (highest-degree coefficient first): matches the eager kernel's
+    # r_large_coefficients evaluated by horner_evaluate.
     r_large = -0.000811280500071568
     r_large = r_large * r_large_input + 0.01801244220953157
     r_large = r_large * r_large_input + -0.1609129525628144

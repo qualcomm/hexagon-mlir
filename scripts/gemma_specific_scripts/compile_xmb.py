@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-
-# ===- compile_xmb.py ------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """Compile a Gemma linalg module into a Hexagon object file."""
 
 import argparse
@@ -93,9 +83,9 @@ def find_return_type(linalg_path: Path, func_name: str) -> str | None:
 
 
 def require_output_dir() -> Path:
-    output_dir = os.environ.get("GEMMA4_OUT_DIR")
+    output_dir = os.environ.get("GEMMA_OUT_DIR")
     if not output_dir:
-        raise RuntimeError("GEMMA4_OUT_DIR needs to be in the environment")
+        raise RuntimeError("GEMMA_OUT_DIR needs to be in the environment")
 
     path = Path(output_dir)
     path.mkdir(parents=True, exist_ok=True)
@@ -251,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = require_output_dir()
     chop_after_call = os.environ.get("CHOP_AFTER_CALL", "__outlined_generic_1000")
     output_object = resolve_output_object(
-        output_dir, chop_after_call, os.environ.get("GEMMA4_OBJ_PATH")
+        output_dir, chop_after_call, os.environ.get("GEMMA_OBJ_PATH")
     )
     tag = f"[{bytes_tag(gemma_options.va_chunk_bytes)}]"
     options = build_compiler_options(HexagonOptions, gemma_options)

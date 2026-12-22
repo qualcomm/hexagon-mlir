@@ -1,12 +1,3 @@
-//===- tile-composite-layer-norm.mlir -------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -transform-interpreter -canonicalize --split-input-file | FileCheck %s
 
 // Tile composite.layer_norm along the batch (non-axis) dimension using scf.for.

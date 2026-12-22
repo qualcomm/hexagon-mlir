@@ -1,12 +1,3 @@
-# ===- make_weights_safetensors.py -----------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """Pack exported NumPy parameter arrays into a Hexagon safetensors bundle."""
 
 from __future__ import annotations

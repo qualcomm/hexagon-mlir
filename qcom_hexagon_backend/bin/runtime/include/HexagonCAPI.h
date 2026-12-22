@@ -28,5 +28,17 @@ void hexagon_runtime_copy(void *dst, void *src, size_t nbytes, bool isDVtcm,
 void *hexagon_runtime_build_crouton(void *source, size_t nbytes);
 /// The source pointer is a pointer to crouton table
 void *hexagon_runtime_get_contiguous_memref(void *source);
+/// Map tile fd into the operand slot's reserved VA window and return the VA.
+/// Lowering target of hexagonmem.map_pa_to_va. See HexagonVAMap.cpp.
+void *mapPAToVA_dsp(int32_t slotIndex, int32_t fd, int64_t nbytes);
+
+/// Unmap the currently-mapped tile from each active slot window.
+void unmapAllSlots_dsp();
+
+/// Unmap and unreserve one operand slot, resetting it to UNINIT.
+void releaseSlot_dsp(int32_t slotIndex);
+
+/// Unmap and unreserve all active slot windows, resetting them to UNINIT.
+void releaseAllSlots_dsp();
 }
 #endif // HEXAGON_BIN_RUNTIME_INCLUDE_HEXAGONCAPI_H_

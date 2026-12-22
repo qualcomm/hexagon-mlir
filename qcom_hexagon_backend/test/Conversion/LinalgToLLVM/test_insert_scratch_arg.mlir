@@ -1,12 +1,3 @@
-//===- test_insert_scratch_arg.mlir ---------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt -split-input-file %s \
 // RUN:   -pass-pipeline='builtin.module(func.func(insert-scratch-arg{scratch=4096}))' \
 // RUN: | FileCheck %s --check-prefix=INSERT

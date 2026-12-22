@@ -13,10 +13,7 @@ from collections import namedtuple
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-try:
-    import torch
-except ImportError:
-    torch = None  # type: ignore
+import torch
 
 from . import knobs
 
@@ -43,13 +40,22 @@ class PackedMetadata(NamedTuple):
     enableMultiThreading: Any
     enableThreadedDispatch: Any
     enableLWP: Any
-    enableHexKL: Any = None
-    hexKLMode: Any = None
-    num_threads: Any = None
-    enableNSPSharding: Any = None
-    nspCores: Any = None
-    nspCount: Any = None
-    nspThreads: Any = None
+    enableHMX: Any
+    enableHexKL: Any
+    rhsMulticastMode: Any
+    lhsMulticastMode: Any
+    numMTiles: Any
+    executionMode: Any
+    hexKLMode: Any
+    num_threads: Any
+    nspShardingSemantics: Any
+    enableNSPSharding: Any
+    nspCores: Any
+    nspCount: Any
+    nspThreads: Any
+    hmxVtcmBudgetBytes: Any
+    hmxN32GroupLimit: Any
+    lwpRecordMode: Any = "timestamps"
 
 
 def split_path(path: str | Path) -> tuple[Path, str, str]:
@@ -145,6 +151,7 @@ def kernel_entry_name(func_name: str, inputs, arg_types=None) -> str:
     Inputs are sorted (tensors first, then scalars) before hashing so the
     entry name is stable regardless of the caller's argument order.
 
+    Wrapper generation and device dispatch must produce the same name.
     ``kernel_entry_name_from_profiles()`` must also produce an identical
     hash — see that function's docstring for how the fields correspond.
     """

@@ -1,6 +1,6 @@
 # 🎓 Hexagon-MLIR Tutorials
 
-Welcome to the Hexagon-MLIR tutorials! These hands-on examples will guide you through the process of writing, compiling, and executing Triton kernels and PyTorch models on Qualcomm Hexagon NPUs.
+Welcome to the Hexagon-MLIR tutorials! These hands-on examples guide you through writing, compiling, and executing Triton kernels, PyTorch models, and StableHLO kernels on Qualcomm Hexagon NPUs.
 
 ## 🏃‍♂️ Quick Start
 
@@ -8,7 +8,7 @@ Welcome to the Hexagon-MLIR tutorials! These hands-on examples will guide you th
 
 **[📖 Start with PyTorch Tutorials](torch-mlir/README.md)**
 
-**[📖 Start with StableHLO Tutorial](stablehlo.md)** (experimental)
+**[📖 Start with StableHLO Tutorials](stablehlo/README.md)**
 
 ## 🚀 What You'll Learn
 

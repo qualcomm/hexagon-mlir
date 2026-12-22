@@ -82,7 +82,9 @@ std::unique_ptr<InterfacePass<FunctionOpInterface>>
 createHexagonDoubleBufferGenericS2Pass();
 
 std::unique_ptr<OperationPass<ModuleOp>>
-createHexagonLLVMEnableHexagonRoutinesPass();
+createHexagonLLVMEnableHexagonRoutinesPass(
+    const HexagonLLVMEnableHexagonRoutinesOptions &options =
+        HexagonLLVMEnableHexagonRoutinesOptions());
 
 std::unique_ptr<InterfacePass<mlir::FunctionOpInterface>>
 createHexagonLowerTmTensorPass();
@@ -90,7 +92,7 @@ createHexagonLowerTmTensorPass();
 std::unique_ptr<OperationPass<func::FuncOp>>
 createGuardedOptimizeAllocationLivenessPass();
 
-std::unique_ptr<OperationPass<func::FuncOp>> createHexagonLWPPass(
+std::unique_ptr<OperationPass<ModuleOp>> createHexagonLWPPass(
     const HexagonLWPPassOptions &options = HexagonLWPPassOptions());
 
 std::unique_ptr<InterfacePass<FunctionOpInterface>>
@@ -102,6 +104,8 @@ createHexagonReplaceWithLibraryCallsPass();
 std::unique_ptr<InterfacePass<FunctionOpInterface>> createHexagonRVOPass();
 
 std::unique_ptr<OperationPass<ModuleOp>> createHexagonVectorLoweringPass();
+std::unique_ptr<OperationPass<ModuleOp>>
+createScalarizeByteBackedI1TransfersPass(int64_t maxElements = 128);
 
 std::unique_ptr<InterfacePass<FunctionOpInterface>>
 createLinalgGeneralizePass();
@@ -126,20 +130,28 @@ std::unique_ptr<OperationPass<func::FuncOp>> createRelaxFP32MatmulToFP16Pass();
 std::unique_ptr<InterfacePass<FunctionOpInterface>> createMatmulToHexKLPass(
     const MatmulToHexKLOptions &options = MatmulToHexKLOptions());
 
-std::unique_ptr<InterfacePass<FunctionOpInterface>>
-createDecomposeHexKLMatmulPass();
+std::unique_ptr<OperationPass<ModuleOp>> createPrepareHexKLMatmulPass();
 
-/// Injects a trailing memref<?xi8, 1> VTCM-base argument
-/// (hexkl_hmx.vtcm_base_arg) into every func.func.  Used by the HexKL
-/// micro-daemon path; must run after InjectHMXThreadIdArgPass and before
-/// InjectHMXQueueArgPass.
-std::unique_ptr<Pass> createInjectHMXVtcmBaseArgPass();
+std::unique_ptr<OperationPass<ModuleOp>>
+createPrepareHexKLPrepackedInputsPass();
+
+std::unique_ptr<OperationPass<ModuleOp>> createRejectPrepackedWHInputsPass();
+
+std::unique_ptr<InterfacePass<FunctionOpInterface>>
+createDecomposeHexKLMatmulPass(
+    const DecomposeHexKLMatmulOptions &options = DecomposeHexKLMatmulOptions());
 
 /// Decomposes hexkl.matmul into worker layout ops plus hexkl.micro_hmx_dispatch
 /// / hexkl.micro_hmx_wait_idle calls for the dedicated-HMX-thread (daemon)
-/// model.  Requires the thread-id, VTCM-base and queue args to be injected.
+/// model.
 std::unique_ptr<InterfacePass<FunctionOpInterface>>
-createDecomposeHexKLMatmulToDaemonPass();
+createDecomposeHexKLMatmulToDaemonPass(
+    const DecomposeHexKLMatmulToDaemonOptions &options =
+        DecomposeHexKLMatmulToDaemonOptions());
+
+std::unique_ptr<Pass> createInjectHMXThreadIdArgPass();
+std::unique_ptr<Pass> createInjectHMXVtcmBaseArgPass();
+std::unique_ptr<Pass> createInjectHMXQueueArgPass();
 
 std::unique_ptr<OperationPass<func::FuncOp>> createInsertScratchArgPass(
     const InsertScratchArgOptions &options = InsertScratchArgOptions());
@@ -203,19 +215,14 @@ std::unique_ptr<OperationPass<func::FuncOp>> createSetAliasScopesPass();
 std::unique_ptr<OperationPass<func::FuncOp>>
 createSpecializeTranscendentalsPass();
 
-//===----------------------------------------------------------------------===//
-// HMX matmul lowering passes (HexKL micro-daemon model)
-//===----------------------------------------------------------------------===//
-
-/// Injects a trailing i32 thread-ID argument (hmx.thread_id_arg) into every
-/// func.func.  Must run before DecomposeHexKLMatmulToDaemonPass.
-std::unique_ptr<Pass> createInjectHMXThreadIdArgPass();
-
-/// Injects a trailing !llvm.ptr HMX queue argument (hmx.queue_arg) into every
-/// func.func.  Must run after InjectHMXThreadIdArgPass and before
-/// DecomposeHexKLMatmulToDaemonPass.  Combined with InjectHMXThreadIdArgPass,
-/// the resulting trailing args are `(..., %tid: i32, %queue: !llvm.ptr)`.
-std::unique_ptr<Pass> createInjectHMXQueueArgPass();
+// --- Debug tooling passes (off by default) ---
+/// Debug (post-FuncToLLVM): printf progress markers and per-kernel timings.
+std::unique_ptr<Pass> createHexagonInjectProgressPrintsPass();
+/// Debug (post-FuncToLLVM): printf each memref arg pointer of outlined funcs.
+std::unique_ptr<Pass> createHexagonPrintArgPointersPass();
+/// Debug (pre-FinalizeMemRefToLLVM): print static memref values at func entry.
+std::unique_ptr<Pass> createHexagonInjectMemrefPrintPass();
+std::unique_ptr<Pass> createHexagonInjectMemrefPrintPass(int64_t numValues);
 
 } // namespace hexagon
 } // namespace mlir

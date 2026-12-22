@@ -8,14 +8,14 @@
 //===----------------------------------------------------------------------===//
 //
 // Injects a trailing i32 thread-ID argument into every func.func.  The
-// argument carries the hmx.thread_id_arg function attribute so that
+// argument carries the hexkl_hmx.thread_id_arg function attribute so that
 // downstream passes (e.g. DecomposeHexKLMatmulToDaemonPass) can locate it
 // without re-scanning the argument list.
 //
 // The wrapper that calls the kernel function passes entryConfig->threadID for
 // each hardware thread, giving every thread its own real TID.
 //
-// The pass is idempotent: if hmx.thread_id_arg is already present on the
+// The pass is idempotent: if hexkl_hmx.thread_id_arg is already present on the
 // function, it returns immediately without inserting a second argument.
 //
 //===----------------------------------------------------------------------===//
@@ -45,13 +45,13 @@ struct InjectHMXThreadIdArgPass
     func::FuncOp funcOp = getOperation();
 
     // Idempotent: skip if already injected.
-    if (funcOp->hasAttr("hmx.thread_id_arg"))
+    if (funcOp->hasAttr("hexkl_hmx.thread_id_arg"))
       return;
 
     (void)funcOp.insertArgument(
         funcOp.getNumArguments(), IntegerType::get(funcOp.getContext(), 32),
         DictionaryAttr::get(funcOp.getContext()), funcOp.getLoc());
-    funcOp->setAttr("hmx.thread_id_arg",
+    funcOp->setAttr("hexkl_hmx.thread_id_arg",
                     UnitAttr::get(funcOp.getContext()));
   }
 };

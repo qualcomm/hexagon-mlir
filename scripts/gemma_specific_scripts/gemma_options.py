@@ -1,12 +1,3 @@
-# ===- gemma_options.py ----------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """Top-level Gemma options and phase-specific backend projections."""
 
 from __future__ import annotations
@@ -24,7 +15,7 @@ from typing import ClassVar, Iterator
 class GemmaOptions:
     """Options owned by run_gemma.py and shared by every pipeline phase."""
 
-    DEFAULT_VA_CHUNK_BYTES: ClassVar[int] = 256 * 1024 * 1024
+    DEFAULT_VA_CHUNK_BYTES: ClassVar[int] = 1024 * 1024
     DEFAULT_VA_MIN_SIZE_FOR_FD: ClassVar[int] = 1024 * 1024
     DEFAULT_RIBBON_STACK_BYTES: ClassVar[int] = 16 * 1024 * 1024
     QUICK_COMPILE_LLVM_ARGS: ClassVar[tuple[str, ...]] = (
@@ -43,11 +34,15 @@ class GemmaOptions:
     enable_broadcasted_reduction_to_butterfly: bool = False
     outline_linalg_generic: bool = True
     fusion_elementwise_only: bool = True
+    disable_i1_vectorization: bool = False
     enable_convert_to_hexagonmem: bool = False
     enableHexagonmemCopyToDMA: bool = False
     enable_hexkl: bool = False
     relax_fp32_matmul_to_fp16: bool = False
     hexkl_mode: str = "micro"
+    hexkl_act_scale_file: str = ""
+    hexkl_runtime_reuse_schedule: str | None = None
+    hexkl_runtime_reuse_vtcm_budget_bytes: int = 8 * 1024 * 1024
     quick_compile: bool = False
     # Raw LLVM cl::opt arguments forwarded during object generation.
     # Example: "-enable-local-pull-up=false".
@@ -55,10 +50,38 @@ class GemmaOptions:
     disable_buffer_dealloc: bool = False
     dealloc_after_last_use: bool = True
     dealloc_chunk_bytes: int = 0
+    opt_level: int = 3
+    inject_progress_prints: bool = False
     simple_extend_va: bool = True
     va_min_size_for_fd: int = DEFAULT_VA_MIN_SIZE_FOR_FD
     ribbon_stack_bytes: int = DEFAULT_RIBBON_STACK_BYTES
     va_chunk_bytes: int = DEFAULT_VA_CHUNK_BYTES
+
+    def __post_init__(self) -> None:
+        if not 0 < self.hexkl_runtime_reuse_vtcm_budget_bytes < 2**63:
+            raise ValueError(
+                "hexkl_runtime_reuse_vtcm_budget_bytes must be a positive "
+                "signed 64-bit integer"
+            )
+        allowed_schedules = (
+            "legacy",
+            "whole-a-single-strip",
+            "whole-a-grouped-panels",
+        )
+        if (
+            self.hexkl_runtime_reuse_schedule is not None
+            and self.hexkl_runtime_reuse_schedule not in allowed_schedules
+        ):
+            raise ValueError(
+                f"hexkl_runtime_reuse_schedule must be one of {allowed_schedules}"
+            )
+        if self.hexkl_runtime_reuse_schedule not in (None, "legacy") and (
+            not self.enable_hexkl or self.hexkl_mode != "micro"
+        ):
+            raise ValueError(
+                "HexKL runtime reuse requires enable_hexkl=True and "
+                "hexkl_mode='micro'"
+            )
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -127,6 +150,16 @@ class GemmaOptions:
             help="Restrict fusion to elementwise operations.",
         )
         optimization.add_argument(
+            "--disable-i1-vectorization",
+            action=argparse.BooleanOptionalAction,
+            default=defaults.disable_i1_vectorization,
+            help=(
+                "Skip vectorization of linalg ops with i1 tensor operands or "
+                "results, avoiding <N x i1> vector stores that Hexagon cannot "
+                "select. Disabled by default."
+            ),
+        )
+        optimization.add_argument(
             "--enable-convert-to-hexagonmem",
             action=argparse.BooleanOptionalAction,
             default=defaults.enable_convert_to_hexagonmem,
@@ -157,6 +190,26 @@ class GemmaOptions:
             choices=("micro", "macro", "micro-daemon"),
             default=defaults.hexkl_mode,
             help="HexKL runtime mode.",
+        )
+        optimization.add_argument(
+            "--hexkl-act-scale-file",
+            default=defaults.hexkl_act_scale_file,
+            help=(
+                "JSON file mapping outlined function names to activation scale "
+                "factors for HexKL micro. Produced by compute_hexkl_scales.py."
+            ),
+        )
+        optimization.add_argument(
+            "--hexkl-runtime-reuse-schedule",
+            choices=("legacy", "whole-a-single-strip", "whole-a-grouped-panels"),
+            default=defaults.hexkl_runtime_reuse_schedule,
+            help="Runtime WH schedule; defaults to single-strip for HexKL micro.",
+        )
+        optimization.add_argument(
+            "--hexkl-runtime-reuse-vtcm-budget-bytes",
+            type=int,
+            default=defaults.hexkl_runtime_reuse_vtcm_budget_bytes,
+            help="Per-matmul reuse VTCM budget in bytes; not device capacity.",
         )
         optimization.add_argument(
             "--hexagon-llvm-args",
@@ -193,6 +246,27 @@ class GemmaOptions:
             default=defaults.dealloc_chunk_bytes,
             metavar="SIZE",
             help="Allocation size threshold for interprocedural deallocation.",
+        )
+        debug.add_argument(
+            "--use-existing-device-dir",
+            action="store_true",
+            help=(
+                "If a /data/local/tmp/main-* directory already exists on the "
+                "device, reuse its input .raw files instead of pushing them "
+                "again (the most recently created match is used) and skip the "
+                "/data/local/tmp wipe."
+            ),
+        )
+        debug.add_argument(
+            "--opt-level",
+            type=int,
+            choices=(0, 3),
+            default=defaults.opt_level,
+            help=(
+                "Backend optimization level: 3 uses -O3 for the Hexagon clang "
+                "step and aggressive LLVM codegen (default); 0 uses -O0 and "
+                "no codegen optimization to minimize compile time."
+            ),
         )
         debug.add_argument(
             "--quick-compile",
@@ -367,6 +441,12 @@ class GemmaOptions:
             "Settings needed for end-to-end execution.",
         )
         execution.add_argument(
+            "--inject-progress-prints",
+            action=argparse.BooleanOptionalAction,
+            default=defaults.inject_progress_prints,
+            help="Inject compiler-side progress and timing prints.",
+        )
+        execution.add_argument(
             "--simple-extend-va",
             action=argparse.BooleanOptionalAction,
             default=defaults.simple_extend_va,
@@ -392,7 +472,7 @@ class GemmaOptions:
             default=defaults.va_chunk_bytes,
             metavar="SIZE",
             help="VA and vMem chunk size used during compile and run. "
-            "[default: 256MB]",
+            "[default: 1MB]",
         )
 
     @staticmethod
@@ -485,16 +565,22 @@ class GemmaOptions:
             ),
             outline_linalg_generic=args.outline_linalg_generic,
             fusion_elementwise_only=args.fusion_elementwise_only,
+            disable_i1_vectorization=args.disable_i1_vectorization,
             enable_convert_to_hexagonmem=args.enable_convert_to_hexagonmem,
             enableHexagonmemCopyToDMA=args.enableHexagonmemCopyToDMA,
             enable_hexkl=args.enable_hexkl,
             relax_fp32_matmul_to_fp16=args.relax_fp32_matmul_to_fp16,
             hexkl_mode=args.hexkl_mode,
+            hexkl_act_scale_file=args.hexkl_act_scale_file,
+            hexkl_runtime_reuse_schedule=args.hexkl_runtime_reuse_schedule,
+            hexkl_runtime_reuse_vtcm_budget_bytes=args.hexkl_runtime_reuse_vtcm_budget_bytes,
             quick_compile=args.quick_compile,
             hexagon_llvm_args=args.hexagon_llvm_args,
             disable_buffer_dealloc=args.disable_buffer_dealloc,
             dealloc_after_last_use=args.dealloc_after_last_use,
             dealloc_chunk_bytes=args.dealloc_chunk_bytes,
+            opt_level=args.opt_level,
+            inject_progress_prints=args.inject_progress_prints,
             simple_extend_va=args.simple_extend_va,
             va_min_size_for_fd=args.va_min_size_for_fd,
             ribbon_stack_bytes=args.ribbon_stack,
@@ -610,6 +696,13 @@ class GemmaOptions:
 
     def compiler_options(self) -> dict[str, object]:
         """Return the options consumed by the compiler."""
+        schedule = self.hexkl_runtime_reuse_schedule
+        if schedule is None:
+            schedule = (
+                "whole-a-single-strip"
+                if self.enable_hexkl and self.hexkl_mode == "micro"
+                else "legacy"
+            )
         return {
             "enableConvertToHexagonmem": _bool_text(self.enable_convert_to_hexagonmem),
             "enableMultiThreading": _bool_text(self.enable_multi_threading),
@@ -620,7 +713,9 @@ class GemmaOptions:
             "disableBufferDealloc": _bool_text(self.disable_buffer_dealloc),
             "deallocAfterLastUse": _bool_text(self.dealloc_after_last_use),
             "deallocChunkBytes": self.dealloc_chunk_bytes,
+            "hexagonOptLevel": self.opt_level,
             "fusionElementwiseOnly": _bool_text(self.fusion_elementwise_only),
+            "disableI1Vectorization": _bool_text(self.disable_i1_vectorization),
             "enableHexagonmemCopyToDMA": _bool_text(self.enableHexagonmemCopyToDMA),
             "num_threads": self.num_threads,
             "enableVTCMTiling": _bool_text(self.enable_vtcm_tiling),
@@ -629,6 +724,10 @@ class GemmaOptions:
             "enableHexKL": _bool_text(self.enable_hexkl),
             "relaxFP32MatmulToFP16": _bool_text(self.relax_fp32_matmul_to_fp16),
             "hexKLMode": self.hexkl_mode,
+            "hexKLActScaleFile": self.hexkl_act_scale_file,
+            "hexKLRuntimeReuseSchedule": schedule,
+            "hexKLRuntimeReuseVtcmBudgetBytes": self.hexkl_runtime_reuse_vtcm_budget_bytes,
+            "injectProgressPrints": _bool_text(self.inject_progress_prints),
             "simpleExtendVA": _bool_text(self.simple_extend_va),
             "vaChunkBytes": self.va_chunk_bytes,
             "vMemChunkBytes": self.va_chunk_bytes,
@@ -647,6 +746,9 @@ class GemmaOptions:
             "enableHexKL": self.enable_hexkl,
             "hexKLMode": self.hexkl_mode,
             "simpleExtendVA": self.simple_extend_va,
+            # Wrapper -O0 and section sorting for outlined objects.
+            "outlineLinalgGeneric": self.outline_linalg_generic,
+            "hexagonOptLevel": self.opt_level,
             # Gemma's simpleExtendVA wrapper has its own bounded file-read
             # path; use the explicit Tensor chunked API only otherwise.
             "chunkedFileLoads": not self.simple_extend_va,

@@ -45,6 +45,12 @@ using namespace hexagon;
 namespace {
 
 static LogicalResult vectorizeLinalgOp(linalg::LinalgOp op) {
+  if (op->hasAttr("hexagon.disable_vectorization")) {
+    DBG("-> skipping vectorization. Op has hexagon.disable_vectorization "
+        "attr.");
+    return failure();
+  }
+
   auto fnName = op->getAttrOfType<StringAttr>("library_call");
   if (fnName) {
     DBG("-> skipping vectorization. Op will be replaced with a library call.");

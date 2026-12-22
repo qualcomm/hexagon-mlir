@@ -1,12 +1,3 @@
-//===- form-virtual-threads.mlir ------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -form-virtual-threads="block-size=8" | FileCheck %s
 // RUN: linalg-hexagon-opt %s -form-virtual-threads="preferred-num-threads=8" | FileCheck %s --check-prefix=SELECT
 // RUN: not linalg-hexagon-opt %s -form-virtual-threads="preferred-num-threads=0" 2>&1 | FileCheck %s --check-prefix=INVALID-NUM-THREADS

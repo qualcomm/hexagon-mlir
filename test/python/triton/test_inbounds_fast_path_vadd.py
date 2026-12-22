@@ -13,7 +13,7 @@
 is NOT a multiple of the block size the last program owns a partial (remainder)
 tile. With rewriteMaskedAccessToInboundsFastPath enabled, interior "perfect"
 tiles take an unmasked fast path via an scf.if and only the remainder tile
-keeps the masked slow path — mirroring the handwritten (eager) DSP kernels.
+keeps the masked slow path.
 
 2-D path: a 2-D pointwise kernel emits a row mask AND a column mask:
   xmask = xindex[:, None] < xnumel
@@ -177,5 +177,3 @@ def test_inbounds_fast_path_vadd_2d(shape, fast_path):
     )
     reference = x + y
     assert torch.allclose(output, reference)
-
-

@@ -231,6 +231,28 @@ getRmToAhF16Fn(ModuleOp module, ConversionPatternRewriter &rewriter) {
 }
 
 static FailureOr<LLVM::LLVMFuncOp>
+getPackActivationKF16Fn(ModuleOp module, ConversionPatternRewriter &rewriter) {
+  auto ctx = module->getContext();
+  auto ptrTy = LLVM::LLVMPointerType::get(ctx);
+  auto i32Ty = rewriter.getI32Type();
+  SmallVector<Type, 5> argTys{ptrTy, ptrTy, i32Ty, i32Ty, i32Ty};
+  auto voidTy = LLVM::LLVMVoidType::get(ctx);
+  return LLVM::lookupOrCreateFn(
+      rewriter, module, hexkl::getPackActivationKF16FnName(), argTys, voidTy);
+}
+
+static FailureOr<LLVM::LLVMFuncOp>
+getCopyF16TileFn(ModuleOp module, ConversionPatternRewriter &rewriter) {
+  auto ctx = module->getContext();
+  auto ptrTy = LLVM::LLVMPointerType::get(ctx);
+  auto i32Ty = rewriter.getI32Type();
+  SmallVector<Type, 6> argTys{ptrTy, ptrTy, i32Ty, i32Ty, i32Ty, i32Ty};
+  auto voidTy = LLVM::LLVMVoidType::get(ctx);
+  return LLVM::lookupOrCreateFn(rewriter, module, hexkl::getCopyF16TileFnName(),
+                                argTys, voidTy);
+}
+
+static FailureOr<LLVM::LLVMFuncOp>
 getRmToWhF16Fn(ModuleOp module, ConversionPatternRewriter &rewriter) {
   auto ctx = module->getContext();
   auto ptrTy = LLVM::LLVMPointerType::get(ctx);
@@ -277,6 +299,17 @@ getCopySubmatrixTo8bActivationFn(ModuleOp module,
 }
 
 static FailureOr<LLVM::LLVMFuncOp>
+getPackActivationKU8Fn(ModuleOp module, ConversionPatternRewriter &rewriter) {
+  auto ctx = module->getContext();
+  auto ptrTy = LLVM::LLVMPointerType::get(ctx);
+  auto i32Ty = rewriter.getI32Type();
+  SmallVector<Type, 7> argTys{ptrTy, i32Ty, ptrTy, i32Ty, i32Ty, i32Ty, i32Ty};
+  auto voidTy = LLVM::LLVMVoidType::get(ctx);
+  return LLVM::lookupOrCreateFn(
+      rewriter, module, hexkl::getPackActivationKU8FnName(), argTys, voidTy);
+}
+
+static FailureOr<LLVM::LLVMFuncOp>
 getRmToWhI8Fn(ModuleOp module, ConversionPatternRewriter &rewriter) {
   auto ctx = module->getContext();
   auto ptrTy = LLVM::LLVMPointerType::get(ctx);
@@ -288,6 +321,17 @@ getRmToWhI8Fn(ModuleOp module, ConversionPatternRewriter &rewriter) {
 }
 
 static FailureOr<LLVM::LLVMFuncOp>
+getPackWeightKNI8Fn(ModuleOp module, ConversionPatternRewriter &rewriter) {
+  auto ctx = module->getContext();
+  auto ptrTy = LLVM::LLVMPointerType::get(ctx);
+  auto i32Ty = rewriter.getI32Type();
+  SmallVector<Type, 5> argTys{ptrTy, ptrTy, i32Ty, i32Ty, i32Ty};
+  auto voidTy = LLVM::LLVMVoidType::get(ctx);
+  return LLVM::lookupOrCreateFn(
+      rewriter, module, hexkl::getPackWeightKNI8FnName(), argTys, voidTy);
+}
+
+static FailureOr<LLVM::LLVMFuncOp>
 getCopy32bToSubmatrixFn(ModuleOp module, ConversionPatternRewriter &rewriter) {
   auto ctx = module->getContext();
   auto ptrTy = LLVM::LLVMPointerType::get(ctx);
@@ -296,6 +340,20 @@ getCopy32bToSubmatrixFn(ModuleOp module, ConversionPatternRewriter &rewriter) {
   auto voidTy = LLVM::LLVMVoidType::get(ctx);
   return LLVM::lookupOrCreateFn(rewriter, module,
                                 hexkl::getHmxCopy32bToSubmatrixFnName(), argTys,
+                                voidTy);
+}
+
+static FailureOr<LLVM::LLVMFuncOp>
+getUnpackAccumulatorNI32Fn(ModuleOp module,
+                           ConversionPatternRewriter &rewriter) {
+  auto ctx = module->getContext();
+  auto ptrTy = LLVM::LLVMPointerType::get(ctx);
+  auto i32Ty = rewriter.getI32Type();
+  SmallVector<Type, 8> argTys{ptrTy, i32Ty, ptrTy, i32Ty,
+                              i32Ty, i32Ty, i32Ty, i32Ty};
+  auto voidTy = LLVM::LLVMVoidType::get(ctx);
+  return LLVM::lookupOrCreateFn(rewriter, module,
+                                hexkl::getUnpackAccumulatorNI32FnName(), argTys,
                                 voidTy);
 }
 
@@ -313,15 +371,28 @@ getCopyF16ToF32SubmatrixFn(ModuleOp module,
 }
 
 static FailureOr<LLVM::LLVMFuncOp>
+getUnpackAccumulatorF16ToF32Fn(ModuleOp module,
+                               ConversionPatternRewriter &rewriter) {
+  auto ctx = module->getContext();
+  auto ptrTy = LLVM::LLVMPointerType::get(ctx);
+  auto i32Ty = rewriter.getI32Type();
+  SmallVector<Type, 5> argTys{ptrTy, ptrTy, i32Ty, i32Ty, i32Ty};
+  auto voidTy = LLVM::LLVMVoidType::get(ctx);
+  return LLVM::lookupOrCreateFn(rewriter, module,
+                                hexkl::getUnpackAccumulatorF16ToF32FnName(),
+                                argTys, voidTy);
+}
+
+static FailureOr<LLVM::LLVMFuncOp>
 getHmxMicroDispatchFn(ModuleOp module, ConversionPatternRewriter &rewriter) {
   auto ctx = module->getContext();
   auto ptrTy = LLVM::LLVMPointerType::get(ctx);
   auto i32Ty = rewriter.getI32Type();
   auto i1Ty = rewriter.getI1Type();
   // void hmx_micro_dispatch(queue, worker_id, act, wgt, out, clear_acc,
-  //                         write_out, job_kind)
-  SmallVector<Type, 8> argTys{ptrTy, i32Ty, i32Ty, i32Ty,
-                              i32Ty, i1Ty,  i1Ty,  i32Ty};
+  //                         write_out, job_kind, n_blocks)
+  SmallVector<Type, 9> argTys{ptrTy, i32Ty, i32Ty, i32Ty, i32Ty,
+                              i1Ty,  i1Ty,  i32Ty, i32Ty};
   auto voidTy = LLVM::LLVMVoidType::get(ctx);
   return LLVM::lookupOrCreateFn(
       rewriter, module, hexkl::getHmxMicroDispatchFnName(), argTys, voidTy);
@@ -693,6 +764,76 @@ struct LowerRmToAhF16
   }
 };
 
+struct LowerRmToAhF16Hvx
+    : public ConvertOpToLLVMPattern<hexkl::MicroHMXRmToAhF16HvxOp> {
+  using ConvertOpToLLVMPattern<
+      hexkl::MicroHMXRmToAhF16HvxOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(hexkl::MicroHMXRmToAhF16HvxOp op,
+                                OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const {
+    Location loc = op.getLoc();
+    ModuleOp module = op->getParentOfType<ModuleOp>();
+    const auto &converter = *getTypeConverter();
+    MLIRContext *ctx = rewriter.getContext();
+    Type i32Ty = rewriter.getI32Type();
+    Type ptrTy = LLVM::LLVMPointerType::get(ctx);
+    Type i8Ty = rewriter.getI8Type();
+    Value vtcmBase = bufferPtr(rewriter, converter, loc, adaptor.getHmxBlock(),
+                               op.getHmxBlock().getType());
+    Value dstPtr = LLVM::GEPOp::create(rewriter, loc, ptrTy, i8Ty, vtcmBase,
+                                       ValueRange{adaptor.getOutOffset()});
+
+    auto srcType = cast<MemRefType>(op.getSrc().getType());
+    MemRefDescriptor srcDesc(adaptor.getSrc());
+    Value srcBase = srcDesc.alignedPtr(rewriter, loc);
+    Value srcOffset = castToI32(rewriter, loc, srcDesc.offset(rewriter, loc));
+    Value rowStride =
+        castToI32(rewriter, loc, srcDesc.stride(rewriter, loc, 0));
+    Value block = LLVM::ConstantOp::create(rewriter, loc, i32Ty,
+                                           rewriter.getI32IntegerAttr(32));
+    Value two = LLVM::ConstantOp::create(rewriter, loc, i32Ty,
+                                         rewriter.getI32IntegerAttr(2));
+    Value rowStart =
+        LLVM::MulOp::create(rewriter, loc, adaptor.getTileRow(), block);
+    Value colStart =
+        LLVM::MulOp::create(rewriter, loc, adaptor.getTileCol(), block);
+    Value rowOffset = LLVM::MulOp::create(rewriter, loc, rowStart, rowStride);
+    Value srcTileOffset = LLVM::AddOp::create(
+        rewriter, loc, srcOffset,
+        LLVM::AddOp::create(rewriter, loc, rowOffset, colStart));
+    Value srcPtr = LLVM::GEPOp::create(
+        rewriter, loc, ptrTy, converter.convertType(srcType.getElementType()),
+        srcBase, ValueRange{srcTileOffset});
+    Value rowsRemaining =
+        LLVM::SubOp::create(rewriter, loc, adaptor.getInputRows(), rowStart);
+    Value colsRemaining =
+        LLVM::SubOp::create(rewriter, loc, adaptor.getInputCols(), colStart);
+    Value validRows = LLVM::SelectOp::create(
+        rewriter, loc,
+        LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ult,
+                             rowsRemaining, block),
+        rowsRemaining, block);
+    Value requestedCols =
+        LLVM::MulOp::create(rewriter, loc, adaptor.getTileCount(), block);
+    Value validCols = LLVM::SelectOp::create(
+        rewriter, loc,
+        LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ult,
+                             colsRemaining, requestedCols),
+        colsRemaining, requestedCols);
+    Value rowStrideBytes = LLVM::MulOp::create(rewriter, loc, rowStride, two);
+
+    auto fn = getPackActivationKF16Fn(module, rewriter);
+    if (failed(fn))
+      return failure();
+    auto callee = FlatSymbolRefAttr::get((*fn).getOperation());
+    SmallVector<Value> args{srcPtr, dstPtr, validRows, validCols,
+                            rowStrideBytes};
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, TypeRange{}, callee, args);
+    return success();
+  }
+};
+
 struct LowerRmToWhF16
     : public ConvertOpToLLVMPattern<hexkl::MicroHMXRmToWhF16Op> {
   using ConvertOpToLLVMPattern<
@@ -801,6 +942,43 @@ struct LowerCopySubmatrixTo8bActivation
   }
 };
 
+struct LowerCopyActivationKWindowHvx
+    : public ConvertOpToLLVMPattern<hexkl::MicroHMXCopyActivationKWindowHvxOp> {
+  using ConvertOpToLLVMPattern<
+      hexkl::MicroHMXCopyActivationKWindowHvxOp>::ConvertOpToLLVMPattern;
+  LogicalResult matchAndRewrite(hexkl::MicroHMXCopyActivationKWindowHvxOp op,
+                                OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const {
+    Location loc = op.getLoc();
+    ModuleOp module = op->getParentOfType<ModuleOp>();
+    auto &converter = *getTypeConverter();
+    Value vtcmBase = bufferPtr(rewriter, converter, loc, adaptor.getHmxBlock(),
+                               op.getHmxBlock().getType());
+    auto srcType = cast<MemRefType>(op.getSrc().getType());
+    MemRefDescriptor srcDesc(adaptor.getSrc());
+    Value srcBase = srcDesc.alignedPtr(rewriter, loc);
+    Value srcOffset = castToI32(rewriter, loc, srcDesc.offset(rewriter, loc));
+    Value srcPtr = LLVM::GEPOp::create(
+        rewriter, loc, LLVM::LLVMPointerType::get(rewriter.getContext()),
+        converter.convertType(srcType.getElementType()), srcBase,
+        ValueRange{srcOffset});
+
+    auto fn = getPackActivationKU8Fn(module, rewriter);
+    if (failed(fn))
+      return failure();
+    auto callee = FlatSymbolRefAttr::get((*fn).getOperation());
+    SmallVector<Value> args{vtcmBase,
+                            adaptor.getOutOffset(),
+                            srcPtr,
+                            adaptor.getTileRow(),
+                            adaptor.getKTileStart(),
+                            adaptor.getKTileCount(),
+                            adaptor.getInputCols()};
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, TypeRange{}, callee, args);
+    return success();
+  }
+};
+
 struct LowerRmToWhI8
     : public ConvertOpToLLVMPattern<hexkl::MicroHMXRmToWhI8Op> {
   using ConvertOpToLLVMPattern<
@@ -829,6 +1007,58 @@ struct LowerRmToWhI8
   }
 };
 
+struct LowerRmToWhI8WindowHvx
+    : public ConvertOpToLLVMPattern<hexkl::MicroHMXRmToWhI8WindowHvxOp> {
+  using ConvertOpToLLVMPattern<
+      hexkl::MicroHMXRmToWhI8WindowHvxOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(hexkl::MicroHMXRmToWhI8WindowHvxOp op,
+                                OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const {
+    Location loc = op.getLoc();
+    ModuleOp module = op->getParentOfType<ModuleOp>();
+    const auto &converter = *getTypeConverter();
+    MLIRContext *ctx = rewriter.getContext();
+    Type i32Ty = rewriter.getI32Type();
+    Type ptrTy = LLVM::LLVMPointerType::get(ctx);
+    Type i8Ty = rewriter.getI8Type();
+
+    Value vtcmBase = bufferPtr(rewriter, converter, loc, adaptor.getHmxBlock(),
+                               op.getHmxBlock().getType());
+    Value dstPtr = LLVM::GEPOp::create(rewriter, loc, ptrTy, i8Ty, vtcmBase,
+                                       ValueRange{adaptor.getWeightOffset()});
+
+    auto srcType = cast<MemRefType>(op.getSrc().getType());
+    MemRefDescriptor srcDesc(adaptor.getSrc());
+    Value srcBase = srcDesc.alignedPtr(rewriter, loc);
+    Value srcOffset = castToI32(rewriter, loc, srcDesc.offset(rewriter, loc));
+    Value rowStride =
+        castToI32(rewriter, loc, srcDesc.stride(rewriter, loc, 0));
+    Value tileSize = LLVM::ConstantOp::create(rewriter, loc, i32Ty,
+                                              rewriter.getI32IntegerAttr(32));
+    Value kStart =
+        LLVM::MulOp::create(rewriter, loc, adaptor.getKTileStart(), tileSize);
+    Value nStart =
+        LLVM::MulOp::create(rewriter, loc, adaptor.getNTileStart(), tileSize);
+    Value kOffset = LLVM::MulOp::create(rewriter, loc, kStart, rowStride);
+    Value srcTileOffset = LLVM::AddOp::create(
+        rewriter, loc, srcOffset,
+        LLVM::AddOp::create(rewriter, loc, kOffset, nStart));
+    Value srcPtr = LLVM::GEPOp::create(
+        rewriter, loc, ptrTy, converter.convertType(srcType.getElementType()),
+        srcBase, ValueRange{srcTileOffset});
+
+    auto fn = getPackWeightKNI8Fn(module, rewriter);
+    if (failed(fn))
+      return failure();
+    auto callee = FlatSymbolRefAttr::get((*fn).getOperation());
+    SmallVector<Value> args{dstPtr, srcPtr, adaptor.getKTileCount(),
+                            adaptor.getNTileCount(), rowStride};
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, TypeRange{}, callee, args);
+    return success();
+  }
+};
+
 struct LowerCopy32bToSubmatrix
     : public ConvertOpToLLVMPattern<hexkl::MicroHMXCopy32bToSubmatrixOp> {
   using ConvertOpToLLVMPattern<
@@ -852,6 +1082,37 @@ struct LowerCopy32bToSubmatrix
                             dstPtr,
                             adaptor.getTileRow(),
                             adaptor.getTileCol(),
+                            adaptor.getOutputRows(),
+                            adaptor.getOutputCols()};
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, TypeRange{}, callee, args);
+    return success();
+  }
+};
+
+struct LowerCopy32bPanelToSubmatrix
+    : public ConvertOpToLLVMPattern<hexkl::MicroHMXCopy32bPanelToSubmatrixOp> {
+  using ConvertOpToLLVMPattern<
+      hexkl::MicroHMXCopy32bPanelToSubmatrixOp>::ConvertOpToLLVMPattern;
+  LogicalResult matchAndRewrite(hexkl::MicroHMXCopy32bPanelToSubmatrixOp op,
+                                OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const {
+    Location loc = op.getLoc();
+    ModuleOp module = op->getParentOfType<ModuleOp>();
+    auto &converter = *getTypeConverter();
+    Value vtcmBase = bufferPtr(rewriter, converter, loc, adaptor.getHmxBlock(),
+                               op.getHmxBlock().getType());
+    Value dstPtr = bufferPtr(rewriter, converter, loc, adaptor.getDst(),
+                             op.getDst().getType());
+    auto fn = getUnpackAccumulatorNI32Fn(module, rewriter);
+    if (failed(fn))
+      return failure();
+    auto callee = FlatSymbolRefAttr::get((*fn).getOperation());
+    SmallVector<Value> args{vtcmBase,
+                            adaptor.getInOffset(),
+                            dstPtr,
+                            adaptor.getTileRow(),
+                            adaptor.getTileCol(),
+                            adaptor.getNumNTiles(),
                             adaptor.getOutputRows(),
                             adaptor.getOutputCols()};
     rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, TypeRange{}, callee, args);
@@ -889,6 +1150,155 @@ struct LowerCopyF16ToF32Submatrix
   }
 };
 
+struct LowerCroutonF16ToF32SubmatrixHvx
+    : public ConvertOpToLLVMPattern<
+          hexkl::MicroHMXCroutonF16ToF32SubmatrixHvxOp> {
+  using ConvertOpToLLVMPattern<
+      hexkl::MicroHMXCroutonF16ToF32SubmatrixHvxOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(hexkl::MicroHMXCroutonF16ToF32SubmatrixHvxOp op,
+                                OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const {
+    Location loc = op.getLoc();
+    ModuleOp module = op->getParentOfType<ModuleOp>();
+    const auto &converter = *getTypeConverter();
+    MLIRContext *ctx = rewriter.getContext();
+    Type ptrTy = LLVM::LLVMPointerType::get(ctx);
+    Type i8Ty = rewriter.getI8Type();
+    Type i32Ty = rewriter.getI32Type();
+
+    MemRefDescriptor srcDesc(adaptor.getSrc());
+    Value srcBase = srcDesc.alignedPtr(rewriter, loc);
+    Value srcOffset = castToI32(rewriter, loc, srcDesc.offset(rewriter, loc));
+    Value srcByteOffset =
+        LLVM::AddOp::create(rewriter, loc, srcOffset, adaptor.getInOffset());
+    Value srcPtr = LLVM::GEPOp::create(rewriter, loc, ptrTy, i8Ty, srcBase,
+                                       ValueRange{srcByteOffset});
+
+    auto dstType = cast<MemRefType>(op.getDst().getType());
+    MemRefDescriptor dstDesc(adaptor.getDst());
+    Value dstBase = dstDesc.alignedPtr(rewriter, loc);
+    Value dstOffset = castToI32(rewriter, loc, dstDesc.offset(rewriter, loc));
+    Value rowStride =
+        castToI32(rewriter, loc, dstDesc.stride(rewriter, loc, 0));
+    Value colStride =
+        castToI32(rewriter, loc, dstDesc.stride(rewriter, loc, 1));
+    Value block = LLVM::ConstantOp::create(rewriter, loc, i32Ty,
+                                           rewriter.getI32IntegerAttr(32));
+    Value rowStart =
+        LLVM::MulOp::create(rewriter, loc, adaptor.getTileRow(), block);
+    Value colStart =
+        LLVM::MulOp::create(rewriter, loc, adaptor.getTileCol(), block);
+    Value rowOffset = LLVM::MulOp::create(rewriter, loc, rowStart, rowStride);
+    Value colOffset = LLVM::MulOp::create(rewriter, loc, colStart, colStride);
+    Value dstTileOffset = LLVM::AddOp::create(
+        rewriter, loc, dstOffset,
+        LLVM::AddOp::create(rewriter, loc, rowOffset, colOffset));
+    Value dstPtr = LLVM::GEPOp::create(
+        rewriter, loc, ptrTy, converter.convertType(dstType.getElementType()),
+        dstBase, ValueRange{dstTileOffset});
+    Value four = LLVM::ConstantOp::create(rewriter, loc, i32Ty,
+                                          rewriter.getI32IntegerAttr(4));
+    Value rowStrideBytes = LLVM::MulOp::create(rewriter, loc, rowStride, four);
+
+    Value rowsRemaining =
+        LLVM::SubOp::create(rewriter, loc, adaptor.getOutputRows(), rowStart);
+    Value colsRemaining =
+        LLVM::SubOp::create(rewriter, loc, adaptor.getOutputCols(), colStart);
+    Value validRows = LLVM::SelectOp::create(
+        rewriter, loc,
+        LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ult,
+                             rowsRemaining, block),
+        rowsRemaining, block);
+    Value validCols = LLVM::SelectOp::create(
+        rewriter, loc,
+        LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ult,
+                             colsRemaining, block),
+        colsRemaining, block);
+
+    auto fn = getUnpackAccumulatorF16ToF32Fn(module, rewriter);
+    if (failed(fn))
+      return failure();
+    auto callee = FlatSymbolRefAttr::get((*fn).getOperation());
+    SmallVector<Value> args{srcPtr, dstPtr, validRows, validCols,
+                            rowStrideBytes};
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, TypeRange{}, callee, args);
+    return success();
+  }
+};
+
+struct LowerCopyF16ToF16SubmatrixHvx
+    : public ConvertOpToLLVMPattern<hexkl::MicroHMXCopyF16ToF16SubmatrixHvxOp> {
+  using ConvertOpToLLVMPattern<
+      hexkl::MicroHMXCopyF16ToF16SubmatrixHvxOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(hexkl::MicroHMXCopyF16ToF16SubmatrixHvxOp op,
+                                OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const {
+    Location loc = op.getLoc();
+    ModuleOp module = op->getParentOfType<ModuleOp>();
+    const auto &converter = *getTypeConverter();
+    MLIRContext *ctx = rewriter.getContext();
+    Type i32Ty = rewriter.getI32Type();
+    Type ptrTy = LLVM::LLVMPointerType::get(ctx);
+    Type i8Ty = rewriter.getI8Type();
+    Value vtcmBase = bufferPtr(rewriter, converter, loc, adaptor.getHmxBlock(),
+                               op.getHmxBlock().getType());
+    Value srcPtr = LLVM::GEPOp::create(rewriter, loc, ptrTy, i8Ty, vtcmBase,
+                                       ValueRange{adaptor.getInOffset()});
+
+    auto dstType = cast<MemRefType>(op.getDst().getType());
+    MemRefDescriptor dstDesc(adaptor.getDst());
+    Value dstBase = dstDesc.alignedPtr(rewriter, loc);
+    Value dstOffset = castToI32(rewriter, loc, dstDesc.offset(rewriter, loc));
+    Value rowStride =
+        castToI32(rewriter, loc, dstDesc.stride(rewriter, loc, 0));
+    Value colStride =
+        castToI32(rewriter, loc, dstDesc.stride(rewriter, loc, 1));
+    Value block = LLVM::ConstantOp::create(rewriter, loc, i32Ty,
+                                           rewriter.getI32IntegerAttr(32));
+    Value two = LLVM::ConstantOp::create(rewriter, loc, i32Ty,
+                                         rewriter.getI32IntegerAttr(2));
+    Value rowStart =
+        LLVM::MulOp::create(rewriter, loc, adaptor.getTileRow(), block);
+    Value colStart =
+        LLVM::MulOp::create(rewriter, loc, adaptor.getTileCol(), block);
+    Value rowOffset = LLVM::MulOp::create(rewriter, loc, rowStart, rowStride);
+    Value colOffset = LLVM::MulOp::create(rewriter, loc, colStart, colStride);
+    Value dstTileOffset = LLVM::AddOp::create(
+        rewriter, loc, dstOffset,
+        LLVM::AddOp::create(rewriter, loc, rowOffset, colOffset));
+    Value dstPtr = LLVM::GEPOp::create(
+        rewriter, loc, ptrTy, converter.convertType(dstType.getElementType()),
+        dstBase, ValueRange{dstTileOffset});
+    Value rowsRemaining =
+        LLVM::SubOp::create(rewriter, loc, adaptor.getOutputRows(), rowStart);
+    Value colsRemaining =
+        LLVM::SubOp::create(rewriter, loc, adaptor.getOutputCols(), colStart);
+    Value validRows = LLVM::SelectOp::create(
+        rewriter, loc,
+        LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ult,
+                             rowsRemaining, block),
+        rowsRemaining, block);
+    Value validCols = LLVM::SelectOp::create(
+        rewriter, loc,
+        LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ult,
+                             colsRemaining, block),
+        colsRemaining, block);
+    Value rowStrideBytes = LLVM::MulOp::create(rewriter, loc, rowStride, two);
+    Value colStrideBytes = LLVM::MulOp::create(rewriter, loc, colStride, two);
+
+    auto fn = getCopyF16TileFn(module, rewriter);
+    if (failed(fn))
+      return failure();
+    auto callee = FlatSymbolRefAttr::get((*fn).getOperation());
+    SmallVector<Value> args{srcPtr,    dstPtr,         validRows,
+                            validCols, rowStrideBytes, colStrideBytes};
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, TypeRange{}, callee, args);
+    return success();
+  }
+};
+
 //===----------------------------------------------------------------------===//
 // Lower HMX micro daemon queue ops to extern calls
 //===----------------------------------------------------------------------===//
@@ -920,7 +1330,8 @@ struct LowerMicroHmxDispatch
     SmallVector<Value> args{adaptor.getQueue(),     adaptor.getWorkerId(),
                             adaptor.getActOffset(), adaptor.getWgtOffset(),
                             adaptor.getOutOffset(), adaptor.getClearAcc(),
-                            adaptor.getWriteOut(),  jobKind};
+                            adaptor.getWriteOut(),  jobKind,
+                            adaptor.getNBlocks()};
     rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, TypeRange{}, callee, args);
     return success();
   }
@@ -961,13 +1372,15 @@ void populateHexKLToLLVMConversionPatterns(LLVMTypeConverter &converter,
 
   // Lower micro ops to externs.
   patterns.add<LowerSetupAccReadF16, LowerAccClearF16, LowerAccReadF16,
-               LowerCopySubmatrixToF16, LowerRmToAhF16, LowerRmToWhF16,
-               LowerMmF16, LowerAhToRmF16, LowerCopyF16ToF32Submatrix>(
-      converter);
+               LowerCopySubmatrixToF16, LowerRmToAhF16, LowerRmToAhF16Hvx,
+               LowerRmToWhF16, LowerMmF16, LowerAhToRmF16,
+               LowerCopyF16ToF32Submatrix, LowerCroutonF16ToF32SubmatrixHvx,
+               LowerCopyF16ToF16SubmatrixHvx>(converter);
 
   // Lower quantized data-movement micro ops to externs.
-  patterns.add<LowerCopySubmatrixTo8bActivation, LowerRmToWhI8,
-               LowerCopy32bToSubmatrix>(converter);
+  patterns.add<LowerCopySubmatrixTo8bActivation, LowerCopyActivationKWindowHvx,
+               LowerRmToWhI8, LowerRmToWhI8WindowHvx, LowerCopy32bToSubmatrix,
+               LowerCopy32bPanelToSubmatrix>(converter);
 
   // Lower HMX micro daemon queue ops to externs.
   patterns.add<LowerMicroHmxDispatch, LowerMicroHmxWaitIdle>(converter);

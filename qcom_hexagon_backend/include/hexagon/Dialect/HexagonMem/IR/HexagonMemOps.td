@@ -216,7 +216,6 @@ def HexagonMem_MemrefToCroutonOp : HexagonMem_Op<"memref_to_crouton"> {
 }
 
 def HexagonMem_CroutonToMemrefOp : HexagonMem_Op<"crouton_to_memref"> {
-
   let summary = "Convert from crouton to memref type";
 
   let description = [{
@@ -245,6 +244,46 @@ def HexagonMem_CroutonToMemrefOp : HexagonMem_Op<"crouton_to_memref"> {
 
   let assemblyFormat = [{
     `(` $source `:` type($source) `)` attr-dict `:` qualified(type($result))
+  }];
+
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// MapPAToVAOp
+//===----------------------------------------------------------------------===//
+
+def HexagonMem_MapPAToVAOp : HexagonMem_Op<"map_pa_to_va"> {
+  let summary = "Map a per-tile fd-backed buffer into an operand VA window";
+
+  let description = [{
+    Maps the DMA-BUF tile behind file descriptor `fd` into the reserved VA
+    window for operand slot `slotIndex` and returns the window's base VA as a
+    memref. The slot is lazily reserved on the first call (HAP_RESERVE_VA) and
+    reused across tile iterations (HAP_MEM_UNMAP + HAP_MEM_MAP). Keying by
+    slot index (operand number) keeps DSP VA usage bounded at
+    N_operands × tile_bytes regardless of tile count.
+
+    The result must have a static shape and an integer or float element type,
+    since the mapped size in bytes is computed at compile time.
+
+    Lowers to the DSP runtime call:
+      void *mapPAToVA_dsp(int32_t slotIndex, int32_t fd, int64_t nbytes)
+
+    Example:
+    ```mlir
+    %tile = hexagonmem.map_pa_to_va %slot, %fd : memref<512x1024xf32>
+    ```
+  }];
+
+  let arguments = (ins I32:$slotIndex,
+                       I32:$fd);
+
+  let results = (outs Res<AnyNon0RankedMemRef, "the mapped tile",
+                          [MemAlloc<DefaultResource, 0, FullEffect>]>:$result);
+
+  let assemblyFormat = [{
+    $slotIndex `,` $fd attr-dict `:` qualified(type($result))
   }];
 
   let hasVerifier = 1;

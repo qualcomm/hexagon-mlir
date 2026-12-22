@@ -86,7 +86,7 @@ def _make_call_args(inputs_with_constants, grid=(40, 1, 1)):
 def _build_launcher(monkeypatch, arg_names, signature):
     # Force __init__ to build our capturing launcher instead of the real one.
     monkeypatch.setattr(driver_mod, "TritonHexagonLauncher", _CapturingLauncher)
-    cls = getHexagonLauncherClass(device_type="dsp")
+    cls = getHexagonLauncherClass()
     cls._initialized = True
     src = _make_src(arg_names, signature)
     return cls(src, metadata=None)

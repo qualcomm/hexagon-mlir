@@ -9,24 +9,23 @@
 
 import atexit
 import os
-import shlex
 import struct
 import subprocess
 import sys
 import threading
 import time
 from collections import namedtuple
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
-try:
-    import torch
-    from torch import Tensor  # For type annotations
-except ImportError:
-    torch = None  # type: ignore
-    Tensor = object  # type: ignore
+import torch
+from torch import Tensor  # For type annotations
 from triton.backends.qcom_hexagon_backend import knobs
 from triton.backends.qcom_hexagon_backend.hexagon_profiler import HexagonProfiler
+from triton.backends.qcom_hexagon_backend.hexagon_options import (
+    normalize_lwp_record_mode,
+)
 from triton.backends.qcom_hexagon_backend.utils import (  # type: ignore
     get_exec_mode,
     split_path,
@@ -36,6 +35,18 @@ from triton.backends.qcom_hexagon_backend.utils import (  # type: ignore
 _BACKEND_DIR = Path(__file__).resolve().parent
 _PACKAGED_ROOT = _BACKEND_DIR / "hexagon_mlir_root"
 _RUN_MAIN_ON_HEXAGON_RPC_TIMEOUT_MS = 30 * 60 * 1000
+
+
+def _check_native_launch_result(log_path: Path, command: str) -> None:
+    # SDK host main returns RPC status, not the DSP main result.
+    marker = b"Error: Main on Hexagon DSP returned "
+    with log_path.open("rb") as stream:
+        for line in stream:
+            if marker in line:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr=f"DSP main failed; see {log_path}"
+                )
+
 
 # Common-lib device dirs (see HexagonExecutor._ensure_common_libs_pushed) for
 # which a process-exit cleanup has already been registered, so repeated pushes
@@ -52,18 +63,7 @@ _common_lib_cleanup_lock = threading.Lock()
 _common_libs_pushed: set[str] = set()
 
 
-def _sdk_tool_version(q6_version: str) -> str:
-    """Return the SDK prebuilt tool version for the given Hexagon arch version.
-
-    The SDK 6.6.0.0 v81 assets use the toolv19 directory naming, while v79
-    assets use toolv88. Older architectures use toolv87.
-    """
-    arch_version = int(q6_version.lstrip("v"))
-    if arch_version >= 81:
-        return "v19"
-    if arch_version >= 79:
-        return "v88"
-    return "v87"
+_sdk_tool_version = knobs.sdk_tool_version
 
 
 # This file is part of a small subset of python files that uses some type-annotations
@@ -82,6 +82,9 @@ class HexagonExecutor:
         enable_hexkl=False,
         cleanup_device_post_exec=True,
         perf_path=None,
+        lwp_record_mode: str = "timestamps",
+        reuse_device_dir: bool = False,
+        opt_level: int = 3,
     ):
         """
         Initializes the HexagonExecutor instance.
@@ -89,6 +92,9 @@ class HexagonExecutor:
         Attributes:
             exec_mode (str): Stores the provided mode of execution.
             device_path (str): Stores the base path where build artifacts are pushed to on device. Leaf node dir is named after 'kernel_run_id'.
+            reuse_device_dir (bool): The input .raw files are already staged in
+                                 'device_path' (e.g. by an earlier run with the same
+                                 kernel_run_id); skip pushing them.
             lib_path (str): Stores the path where dynamic libraries are pushed to on device. Must be child dir of 'device_path'.
             config (namedtuple): Holds the configuration for the HexagonExecutor, including
                                  environment variables, tools paths, and Q6 version, set by
@@ -99,6 +105,11 @@ class HexagonExecutor:
                 raise ValueError(
                     "kernel_run_id must be well-formed, non-empty string for execution via standalone launcher"
                 )
+        self.reuse_device_dir = reuse_device_dir
+        if opt_level not in (0, 3):
+            raise ValueError(f"opt_level must be 0 or 3, got {opt_level}")
+        self.opt_level = opt_level
+        self.lwp_record_mode = normalize_lwp_record_mode(lwp_record_mode)
         self.exec_mode = get_exec_mode() if not compile_only else "compile_only"
         self.device_path = f"/data/local/tmp/{kernel_run_id}"
         self.lib_path = f"{self.device_path}/lib"
@@ -148,9 +159,7 @@ class HexagonExecutor:
 
         env = {
             "HEXAGON_TOOLS": str(knobs.hexagon.tools),
-            "HEXAGON_MLIR_ROOT": (
-                str(knobs.hexagon.mlir_root) if knobs.hexagon.mlir_root else None
-            ),
+            "HEXAGON_MLIR_ROOT": str(knobs.hexagon.mlir_root),
             "HEXAGON_SDK_ROOT": str(knobs.hexagon.sdk_root),
             "HEXAGON_SDK_VERSION": knobs.hexagon.sdk_version,
             "Q6_VERSION": knobs.hexagon.arch_version,
@@ -272,13 +281,27 @@ class HexagonExecutor:
         kernel_obj_path: Path,
         lib_dependencies_paths: list[Path] = [],
         htp_kernel_gen: bool = False,
+        wrapper_opt_level: str | None = None,
+        sort_sections: bool = False,
     ) -> Path:
+        """Compile the wrapper and link it with the kernel object into a .so.
+
+        wrapper_opt_level: optimization level for the generated C++ wrapper. The
+            wrapper is a thin launcher, and for models with thousands of
+            arguments (outlined Gemma) -O3 is pathologically slow, so callers
+            may pass "-O0".
+        sort_sections: pass --sort-section=name to the linker. Objects with
+            thousands of per-function sections (outlined linalg.generic) can
+            otherwise overflow R_HEX_B22_PCREL reach inside prebuilt archives.
+        """
         print("wrapper_path = ", cpp_wrapper_path)
         print("kernel_code = ", kernel_obj_path)
         hexagon_compile_include_string = """-I{HEXAGON_MLIR_ROOT}/test/utils/dsp/include -I{HEXAGON_RUNTIME_INCLUDE_DIR} -I{HEXAGON_SDK_ROOT}/incs -I{HEXAGON_SDK_ROOT}/incs/stddef -I{HEXAGON_SDK_ROOT}/rtos/qurt/computev{Q6_VERSION}/include/qurt -I{HEXAGON_SDK_ROOT}/rtos/qurt/computev{Q6_VERSION}/include/posix"""
         runtime_libs = []
 
-        HEX_CXX_FLAGS = f"-O3 -mv{self.config.Q6_VERSION} -mhvx"
+        if wrapper_opt_level is None:
+            wrapper_opt_level = f"-O{self.opt_level}"
+        HEX_CXX_FLAGS = f"{wrapper_opt_level} -mv{self.config.Q6_VERSION} -mhvx"
         INCLUDES = hexagon_compile_include_string.format(
             HEXAGON_MLIR_ROOT=self.config.env_vars["HEXAGON_MLIR_ROOT"],
             HEXAGON_RUNTIME_INCLUDE_DIR=str(_BACKEND_DIR / "include"),
@@ -340,6 +363,20 @@ class HexagonExecutor:
         ):
             LINK_DIRS += f" -L{multithreading_dir}"
             runtime_libs.append("hexagon_mlir_async_runtime")
+
+        if self.enable_hexkl:
+            hexkl_hvx_runtime_path = (
+                Path(self.config.env_vars["HEXAGON_RUNTIME_LIBS_DIR"])
+                / "libhexkl_hvx_runtime.a"
+            )
+            if not hexkl_hvx_runtime_path.exists():
+                print(
+                    "HexKL HVX runtime archive was not found at "
+                    f"{hexkl_hvx_runtime_path}. Rebuild the Hexagon runtime."
+                )
+                sys.exit(1)
+            runtime_libs.append(str(hexkl_hvx_runtime_path))
+
         # Allow both implicit (-> -lfoo) and explicit archive paths (-> /path/to/libfoo.a).
         runtime_libs_str = " ".join(
             [lib if lib.endswith(".a") else f"-l{lib}" for lib in runtime_libs]
@@ -362,18 +399,26 @@ class HexagonExecutor:
             arg if (not htp_kernel_gen) and (cpp_wrapper_path != None) else ""
         )
 
-        prof_utils_path = "{}/test/utils/dsp/include/prof_utils.cc".format(
-            self.config.env_vars["HEXAGON_MLIR_ROOT"]
+        profiler_source = (
+            "prof_utils_aggregate.cc"
+            if self.lwp_record_mode == "aggregate"
+            else "prof_utils.cc"
         )
-        lwp_handler_path = (
-            "{}/qcom_hexagon_backend/bin/runtime/profiler/lwp_handler.S".format(
-                self.config.env_vars["HEXAGON_MLIR_ROOT"]
-            )
+        handler_source = (
+            "lwp_aggregate_handler.S"
+            if self.lwp_record_mode == "aggregate"
+            else "lwp_handler.S"
+        )
+        prof_utils_path = "{}/test/utils/dsp/include/{}".format(
+            self.config.env_vars["HEXAGON_MLIR_ROOT"], profiler_source
+        )
+        lwp_handler_path = "{}/qcom_hexagon_backend/bin/runtime/profiler/{}".format(
+            self.config.env_vars["HEXAGON_MLIR_ROOT"], handler_source
         )
 
-        command = "{} {} {} {} {} {} {} {} -shared -fPIC -G0 {} -o {}".format(
+        command = "{} {} {} {} {} {} {} {} -shared -fPIC -G0 -Wl,-Bsymbolic-functions {} -o {}".format(
             self.config.HEX_TOOLS["hexagon-clang++"],
-            HEX_CXX_FLAGS,
+            HEX_CXX_FLAGS + (" -Wl,--sort-section=name" if sort_sections else ""),
             INCLUDES,
             LINK_DIRS,
             keep_or_skip_string(cpp_wrapper_path),
@@ -392,7 +437,8 @@ class HexagonExecutor:
         print(command)
         try:
             subprocess.run(
-                shlex.split(command),
+                command,
+                shell=True,
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
@@ -411,17 +457,23 @@ class HexagonExecutor:
             chunk = local_paths[start : start + chunk_size]
             commands.append(
                 (
-                    ["adb", *shlex.split(host), "-s", serial,
-                     "push", *(str(p) for p in chunk), self.device_path],
+                    "adb {} -s {} push {} {}".format(
+                        host,
+                        serial,
+                        " ".join(str(path) for path in chunk),
+                        self.device_path,
+                    ),
                     True,
                 )
             )
         return commands
 
     def _common_lib_device_dir(self) -> str:
-        """Device dir for artifacts identical across every kernel run at this
-        (tool_version, Q6_VERSION) pair, shared instead of re-pushed per test."""
-        return f"/data/local/tmp/hexagon_mlir_common_libs/{_sdk_tool_version(self.config.Q6_VERSION)}_{self.config.Q6_VERSION}"
+        """Return this process's shared device directory for runtime libraries."""
+        version = (
+            f"{_sdk_tool_version(self.config.Q6_VERSION)}_{self.config.Q6_VERSION}"
+        )
+        return f"/data/local/tmp/hexagon_mlir_common_libs/{version}/{os.getpid()}"
 
     def _common_lib_local_paths(self) -> list[Path]:
         """Local paths of the version-locked libs shared across every kernel
@@ -464,19 +516,19 @@ class HexagonExecutor:
 
     def _push_common_libs(self, common_dir: str, local_paths: list[Path]) -> None:
         """Create the common dir and push any libs not already on the device."""
-        check_command = [
-            "adb",
-            *shlex.split(self.config.env_vars["ANDROID_HOST"]),
-            "-s", self.config.env_vars["ANDROID_SERIAL"],
-            "shell", f"mkdir -p {common_dir} && ls {common_dir}",
-        ]
-        print(" ".join(check_command), flush=True)
+        check_command = "adb {} -s {} shell 'mkdir -p {} && ls {}'".format(
+            self.config.env_vars["ANDROID_HOST"],
+            self.config.env_vars["ANDROID_SERIAL"],
+            common_dir,
+            common_dir,
+        )
+        print(check_command, flush=True)
         start_time = time.time()
         # A failed/garbled presence check must not crash the run: fall back to
         # an empty "present" set so we simply attempt to (re)push every lib.
         try:
             output = subprocess.check_output(
-                check_command, shell=False, stderr=subprocess.STDOUT
+                check_command, shell=True, stderr=subprocess.STDOUT
             )
             present = set(output.decode("utf-8", errors="replace").split())
         except subprocess.CalledProcessError as e:
@@ -491,20 +543,18 @@ class HexagonExecutor:
         print(f"Command took {time.time() - start_time:.4f} seconds.", flush=True)
         missing = [p for p in local_paths if p.name not in present]
         if missing:
-            push_command = [
-                "adb",
-                *shlex.split(self.config.env_vars["ANDROID_HOST"]),
-                "-s", self.config.env_vars["ANDROID_SERIAL"],
-                "push",
-                *[str(p) for p in missing],
+            push_command = "adb {} -s {} push {} {}".format(
+                self.config.env_vars["ANDROID_HOST"],
+                self.config.env_vars["ANDROID_SERIAL"],
+                " ".join(str(p) for p in missing),
                 common_dir,
-            ]
-            print(" ".join(push_command), flush=True)
+            )
+            print(push_command, flush=True)
             start_time = time.time()
             try:
                 subprocess.run(
                     push_command,
-                    shell=False,
+                    shell=True,
                     check=True,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.STDOUT,
@@ -520,8 +570,7 @@ class HexagonExecutor:
             )
 
     def _register_common_lib_cleanup(self, common_dir: str) -> None:
-        """Remove the common lib dir once the process exits, so it doesn't
-        outlive the test run it was pushed for."""
+        """Remove this process-owned common library directory on exit."""
         android_host = self.config.env_vars["ANDROID_HOST"]
         android_serial = self.config.env_vars["ANDROID_SERIAL"]
 
@@ -623,20 +672,31 @@ class HexagonExecutor:
         etm_local_dir = local_dir / "etm_pyetm"
         ribbon_stack_size_arg = self.parse_ribbon_stack_size()
         logcat_local_path = local_dir / "logcat.txt"
+        launch_log_path = local_dir / f"{principal_lib_without_ext}_launch.log"
+        native_launch_command = 'adb {} -s {} shell \'setprop vendor.fastrpc.process.rpctimeout 0; setprop vendor.fastrpc.adspmsgd.level 7; cd {}; echo 0x1f > /vendor/lib/rfsa/adsp/run_main_on_hexagon.farf; export DSP_LIBRARY_PATH="{};{}"; export ADSP_LIBRARY_PATH="{};{};/vendor/lib/rfsa/adsp/" ; ./run_main_on_hexagon 3 {}{}\''.format(
+            self.config.env_vars["ANDROID_HOST"],
+            self.config.env_vars["ANDROID_SERIAL"],
+            self.device_path,
+            self.lib_path,
+            common_lib_device_dir,
+            self.lib_path,
+            common_lib_device_dir,
+            path_to_principal_lib_on_device,
+            ribbon_stack_size_arg,
+        )
 
         # Initializing results list for the previous dumped tensor paths
         result = []
 
         # Removing all previous dumped tensors (necessary for proper output)
         try:
-            all_dumps = [
-                "adb",
-                *shlex.split(self.config.env_vars["ANDROID_HOST"]),
-                "-s", self.config.env_vars["ANDROID_SERIAL"],
-                "shell", f"ls {self.device_path}/tensor_dump*.txt",
-            ]
+            all_dumps = "adb {} -s {} shell ls {}/tensor_dump*.txt 2>/dev/null".format(
+                self.config.env_vars["ANDROID_HOST"],
+                self.config.env_vars["ANDROID_SERIAL"],
+                self.device_path,
+            )
             result = (
-                subprocess.check_output(all_dumps, shell=False, stderr=subprocess.DEVNULL).decode().splitlines()
+                subprocess.check_output(all_dumps, shell=True).decode().splitlines()
             )
 
         except subprocess.CalledProcessError:
@@ -649,10 +709,15 @@ class HexagonExecutor:
                     name = file.strip().split("/")[-1]
                     dump_device_path = f"{self.device_path}/{name}"
 
+                    command = "adb {} -s {} shell 'rm -rf {}'".format(
+                        self.config.env_vars["ANDROID_HOST"],
+                        self.config.env_vars["ANDROID_SERIAL"],
+                        dump_device_path,
+                    )
+
                     subprocess.run(
-                        ["adb", *shlex.split(self.config.env_vars["ANDROID_HOST"]),
-                         "-s", self.config.env_vars["ANDROID_SERIAL"],
-                         "shell", f"rm -rf {dump_device_path}"],
+                        command,
+                        shell=True,
                         check=True,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.STDOUT,
@@ -663,74 +728,125 @@ class HexagonExecutor:
             print("Error destroying previous tensors.")
             sys.exit(1)
 
-        # Commands are (command_list, should_run[, ignore_errors[, redirect_path]]).
-        # redirect_path: when set, stdout+stderr are written to that file instead of DEVNULL.
-        _adb = ["adb", *shlex.split(self.config.env_vars["ANDROID_HOST"]),
-                "-s", self.config.env_vars["ANDROID_SERIAL"]]
+        pushes = self._chunked_push_commands(
+            [run_main_on_hexagon_path, run_main_on_hexagon_debugconfig_local_path]
+            + paths_to_shared_libs_local
+        )
+        if input_tensor_paths and not self.reuse_device_dir:
+            pushes.insert(0, (None, True))  # Transfer inputs before runtime files.
+        # Commands are (command, should_run[, ignore_errors]).
         commands = [
             # Remove the output tensors and kernel.so from any previous run
             (
-                _adb + ["shell", "rm -rf {} || true".format(
-                    " ".join(output_device_paths + paths_to_shared_libs_on_device
-                             + [perf_device_path] + [lwp_device_path])
-                )],
-                True, True,
+                "adb {} -s {} shell 'rm -rf {} || true'".format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    " ".join(
+                        output_device_paths
+                        + paths_to_shared_libs_on_device
+                        + [perf_device_path]
+                        + [lwp_device_path]
+                    ),
+                ),
+                True,
+                True,
             ),
             # Create base directory for this kernel's execution on device
-            (_adb + ["shell", f"mkdir -p {self.device_path}"], True),
-            # Create dynamic library directory for this kernel's execution on device
-            (_adb + ["shell", f"mkdir -p {self.lib_path}"], True),
-            # Batch pushes to avoid host argv limits for large input sets.
-            *self._chunked_push_commands(
-                input_tensor_paths
-                + [run_main_on_hexagon_path]
-                + [run_main_on_hexagon_debugconfig_local_path]
-                + paths_to_shared_libs_local
-            ),
-            # Cleanup and copy all the necessary files related to the test
-            (["mkdir", "-p", f"{etm_local_dir}/app_bins"], self.enable_etm),
             (
-                ["cp",
-                 *(str(p) for p in paths_to_shared_libs_local
-                   + [librun_main_on_hexagon_skel_path] + [libcpp_path]),
-                 f"{etm_local_dir}/app_bins"],
+                "adb {} -s {} shell 'mkdir -p {}'".format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    self.device_path,
+                ),
+                True,
+            ),
+            # Create dynamic library directory for this kernel's execution on device
+            (
+                "adb {} -s {} shell 'mkdir -p {}'".format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    self.lib_path,
+                ),
+                True,
+            ),
+            # Batch pushes to avoid host argv limits for large input sets.
+            *pushes,
+            # Cleanup and copy all the necessary files related to the test
+            (
+                "mkdir -p {dir}/app_bins && cp {} {dir}/app_bins".format(
+                    " ".join(
+                        str(p)
+                        for p in (
+                            paths_to_shared_libs_local
+                            + [librun_main_on_hexagon_skel_path]
+                            + [libcpp_path]
+                        )
+                    ),
+                    dir=etm_local_dir,
+                ),
                 self.enable_etm,
             ),
             # Run the kernel using run_main_on_hexagon
             (
-                _adb + ["shell",
-                    'cd {}; touch /vendor/lib/rfsa/adsp/run_main_on_hexagon.farf;'
-                    ' export DSP_LIBRARY_PATH="{};{}";'
-                    ' export ADSP_LIBRARY_PATH="{};{};/vendor/lib/rfsa/adsp/";'
-                    ' ./run_main_on_hexagon 3 {}{}'.format(
-                        self.device_path,
-                        self.lib_path, common_lib_device_dir,
-                        self.lib_path, common_lib_device_dir,
-                        path_to_principal_lib_on_device,
-                        ribbon_stack_size_arg,
-                    )],
+                native_launch_command,
                 True,
             ),
             # Save DSP output for diagnostics and perf recording.
-            # redirect_path causes stdout+stderr to be written to the file.
-            (_adb + ["logcat", "-d"], True, True, logcat_local_path),
+            (
+                'adb {} -s {} logcat -d > "{}" 2>&1'.format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    logcat_local_path,
+                ),
+                True,
+                True,
+            ),
             # Pull all the output tensors from device
             (
-                _adb + ["pull", *output_device_paths,
-                        str(Path((output_paths + ["/invalid/dir"])[0]).parent)],
+                "adb {} -s {} pull {} {}".format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    " ".join(output_device_paths),
+                    # Assumption: All output_paths have same dirname
+                    # Append a random entry to make sure the list in not empty.
+                    Path((output_paths + ["/invalid/dir"])[0]).parent,
+                ),
                 bool(output_paths),
             ),
             # Pull the perf report from device
             (
-                _adb + ["pull", perf_device_path, str(perf_local_path)],
-                generatePerf, True,
+                "adb {} -s {} pull {} {}".format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    perf_device_path,
+                    perf_local_path,
+                ),
+                generatePerf,
+                True,
             ),
             # Pull the lwp report from device if it is enabled.
-            (_adb + ["pull", lwp_device_path, str(lwp_local_path)], self.enable_lwp),
-            (["cp", str(lwp_local_path), "/tmp/lwp.json"], self.enable_lwp),
+            # "Copy the relevant files to /tmp to facilitate post-processing.
+            (
+                "adb {} -s {} pull {} {} && "
+                "cp {} /tmp/lwp.json && "
+                "(cp {}/*.mlirbc /tmp/initial-linalg.mlir || echo 'No MLIRBC files to copy')".format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    lwp_device_path,
+                    lwp_local_path,
+                    lwp_local_path,
+                    local_dir,
+                ),
+                self.enable_lwp,
+            ),
             # Finally, tear down directories for this kernel's execution
             (
-                _adb + ["shell", f"rm -rf {self.device_path} {self.lib_path} || true"],
+                "adb {} -s {} shell 'rm -rf {} {} || true'".format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    self.device_path,
+                    self.lib_path,
+                ),
                 self.cleanup_device_post_exec,
             ),
         ]
@@ -745,42 +861,69 @@ class HexagonExecutor:
                 )
             for command, should_run, *rest in commands:
                 ignore_errors = rest[0] if rest else False
-                redirect_path = rest[1] if len(rest) > 1 else None
                 if not should_run:
                     continue
-                print(shlex.join(command), flush=True)
+                if command is None:
+                    from triton.backends.qcom_hexagon_backend import adb_transfer
+
+                    if adb_transfer.use_rsync(
+                        input_tensor_paths, knobs.hexagon.fast_transfer
+                    ):
+                        from triton.backends.qcom_hexagon_backend.fast_transfer import (
+                            push_files,
+                        )
+                    else:
+                        push_files = adb_transfer.push_files
+
+                    push_files(
+                        input_tensor_paths,
+                        self.device_path,
+                        host=self.config.env_vars["ANDROID_HOST"],
+                        serial=self.config.env_vars["ANDROID_SERIAL"],
+                    )
+                    continue
+                print(command, flush=True)
                 start_time = time.time()
-                if redirect_path:
-                    with open(redirect_path, "w") as _rf:
-                        subprocess.run(command, check=not ignore_errors,
-                                       stdout=_rf, stderr=subprocess.STDOUT)
-                else:
-                    subprocess.run(command, check=not ignore_errors,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+                is_native_launch = command == native_launch_command
+                # Keep native output to detect DSP failures hidden by host exit status.
+                output = (
+                    launch_log_path.open("wb")
+                    if is_native_launch
+                    else nullcontext(subprocess.DEVNULL)
+                )
+                with output as stdout:
+                    subprocess.run(
+                        command,
+                        shell=True,
+                        check=not ignore_errors,
+                        stdout=stdout,
+                        stderr=subprocess.STDOUT,
+                    )
+                if is_native_launch:
+                    _check_native_launch_result(launch_log_path, command)
                 end_time = time.time()
                 elapsed_time = end_time - start_time
                 print(f"Command took {elapsed_time:.4f} seconds.", flush=True)
-                if any("run_main_on_hexagon.farf" in arg for arg in command) and self.enable_etm:
+                if is_native_launch and self.enable_etm:
                     hex_prof.analyze_trace()
-        except subprocess.CalledProcessError as e:
+        except (
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+            ValueError,
+            RuntimeError,
+            OSError,
+        ) as e:
             print(f"Error executing the command: {e}")
-            with open(logcat_local_path, "w") as _lf:
-                subprocess.run(
-                    ["adb", *shlex.split(self.config.env_vars["ANDROID_HOST"]),
-                     "-s", self.config.env_vars["ANDROID_SERIAL"], "logcat", "-d"],
-                    check=False, stdout=_lf, stderr=subprocess.STDOUT,
-                )
+            subprocess.run(
+                'adb {} -s {} logcat -d > "{}" 2>&1'.format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    logcat_local_path,
+                ),
+                shell=True,
+                check=False,
+            )
             sys.exit(1)
-
-        # Copy mlirbc files to /tmp to facilitate post-processing (replaces
-        # the shell `cp *.mlirbc /tmp/initial-linalg.mlir || echo ...` idiom).
-        if self.enable_lwp:
-            mlirbc_files = list(Path(local_dir).glob("*.mlirbc"))
-            if mlirbc_files:
-                subprocess.run(["cp", *(str(f) for f in mlirbc_files),
-                                "/tmp/initial-linalg.mlir"], check=False)
-            else:
-                print("No MLIRBC files to copy")
 
         # Initializing our result for the next two try blocks
         result = []
@@ -790,16 +933,15 @@ class HexagonExecutor:
         # Finding all of our dumped tensors
         try:
             # Stores command to find all the dumps we generated using wildcard
-            all_dumps = [
-                "adb",
-                *shlex.split(self.config.env_vars["ANDROID_HOST"]),
-                "-s", self.config.env_vars["ANDROID_SERIAL"],
-                "shell", f"ls {self.device_path}/tensor_dump_*.txt",
-            ]
+            all_dumps = "adb {} -s {} shell ls {}/tensor_dump_*.txt 2>/dev/null".format(
+                self.config.env_vars["ANDROID_HOST"],
+                self.config.env_vars["ANDROID_SERIAL"],
+                self.device_path,
+            )
 
             # Finds all dumps generated by running earlier command
             result = (
-                subprocess.check_output(all_dumps, shell=False, stderr=subprocess.DEVNULL).decode().splitlines()
+                subprocess.check_output(all_dumps, shell=True).decode().splitlines()
             )
 
             prev_len = len(output_paths)
@@ -819,13 +961,19 @@ class HexagonExecutor:
                 dump_device_path = f"{self.device_path}/{name}"
                 dump_local_path = local_dir / f"{principal_lib_without_ext}_{name}"
 
+                command = "adb {} -s {} pull {} {}".format(
+                    self.config.env_vars["ANDROID_HOST"],
+                    self.config.env_vars["ANDROID_SERIAL"],
+                    dump_device_path,
+                    dump_local_path,
+                )
+
                 # Placing this path in the correct spot
                 output_paths[tensor_num + prev_len] = dump_local_path
 
                 subprocess.run(
-                    ["adb", *shlex.split(self.config.env_vars["ANDROID_HOST"]),
-                     "-s", self.config.env_vars["ANDROID_SERIAL"],
-                     "pull", dump_device_path, str(dump_local_path)],
+                    command,
+                    shell=True,
                     check=True,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.STDOUT,
@@ -850,33 +998,36 @@ class HexagonExecutor:
         SIM_OSM_PATH = local_dir / "osm.cfg"
         SIM_Q6SS_PATH = local_dir / "q6ss.cfg"
 
-        # Write cosim config files directly instead of via shell echo redirection.
-        SIM_OSM_PATH.write_text(
-            "{}/rtos/qurt/computev{}/debugger/lnx64/qurt_model.so\n".format(
-                self.config.env_vars["HEXAGON_SDK_ROOT"], self.config.Q6_VERSION
-            )
-        )
-        SIM_Q6SS_PATH.write_text(
-            "{}/lib/iss/qtimer.so --csr_base=0xFC900000 --irq_p=1 --freq=19200000 --cnttid=1\n".format(
-                self.config.env_vars["HEXAGON_TOOLS"]
-            )
-        )
-        with open(SIM_Q6SS_PATH, "a") as _cfg:
-            _cfg.write("{}/lib/iss/l2vic.so 32 0xFC910000\n".format(
-                self.config.env_vars["HEXAGON_TOOLS"]
-            ))
-
-        sim_command = shlex.split(
-            "{} -mv{}"
-            " --usefs={}/target/hexagon/lib/v{}/G0/pic"
-            " --simulated_returnval"
-            " --cosim_file {}"
-            " --l2tcm_base 0xd800"
-            " --rtos {}"
-            " {}/rtos/qurt/computev{}/sdksim_bin/runelf.pbn --"
-            " {}/libs/run_main_on_hexagon/ship/hexagon_tool{}_v{}/run_main_on_hexagon_sim"
-            " stack_size=0x400000 --"
-            " {}".format(
+        commands = [
+            (
+                'echo "{}/rtos/qurt/computev{}/debugger/lnx64/qurt_model.so" > {}'.format(
+                    self.config.env_vars["HEXAGON_SDK_ROOT"],
+                    self.config.Q6_VERSION,
+                    SIM_OSM_PATH,
+                )
+            ),
+            (
+                'echo "{}/lib/iss/qtimer.so --csr_base=0xFC900000 --irq_p=1 --freq=19200000 --cnttid=1" > {}'.format(
+                    self.config.env_vars["HEXAGON_TOOLS"], SIM_Q6SS_PATH
+                )
+            ),
+            (
+                'echo "{}/lib/iss/l2vic.so 32 0xFC910000" >> {}'.format(
+                    self.config.env_vars["HEXAGON_TOOLS"], SIM_Q6SS_PATH
+                )
+            ),
+            (
+                "{} -mv{} \
+                --usefs={}/target/hexagon/lib/v{}/G0/pic \
+                --simulated_returnval \
+                --cosim_file {} \
+                --l2tcm_base 0xd800 \
+                --rtos {} \
+                {}/rtos/qurt/computev{}/sdksim_bin/runelf.pbn -- \
+                {}/libs/run_main_on_hexagon/ship/hexagon_tool{}_v{}/run_main_on_hexagon_sim \
+                stack_size=0x400000 -- \
+                {}"
+            ).format(
                 self.config.HEX_TOOLS["hexagon-sim"],
                 self.config.Q6_VERSION,
                 self.config.env_vars["HEXAGON_TOOLS"],
@@ -889,15 +1040,17 @@ class HexagonExecutor:
                 _sdk_tool_version(self.config.Q6_VERSION),
                 self.config.Q6_VERSION,
                 path_to_principal_lib_local,
-            )
-        )
+            ),
+        ]
         try:
-            print(shlex.join(sim_command))
-            result = subprocess.run(
-                sim_command, check=True, capture_output=True, text=True
-            )
-            print(f"STDOUT: {result.stdout}")
-            print(f"STDERR: {result.stderr}")
+            for cmd_idx, command in enumerate(commands):
+                print(command)
+                result = subprocess.run(
+                    command, shell=True, check=True, capture_output=True, text=True
+                )
+                if cmd_idx == len(commands) - 1:
+                    print(f"STDOUT: {result.stdout}")
+                    print(f"STDERR: {result.stderr}")
         except subprocess.CalledProcessError as e:
             print(f"Error executing the command: {e}")
             sys.exit(1)

@@ -1,12 +1,3 @@
-# ===- options.py ----------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """Command-line options for the Gemma StableHLO exporter."""
 
 from __future__ import annotations
@@ -18,7 +9,10 @@ Options = argparse.Namespace
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MODEL_CHECKPOINTS = {
     "gemma3_300M": REPO_ROOT / "gemma3_300M",
+    "gemma2_2b_it": REPO_ROOT / "gemma-2-2b-it",
 }
+# Models exported as uncached prefill (input_ids, attention_mask) forwards.
+PREFILL_ONLY_MODELS = ("gemma3_300M", "gemma2_2b_it")
 
 
 def parse_args(argv: list[str] | None = None) -> Options:
@@ -29,7 +23,7 @@ def parse_args(argv: list[str] | None = None) -> Options:
     parser.add_argument(
         "--model",
         choices=tuple(MODEL_CHECKPOINTS),
-        default="gemma3_300M",
+        default="gemma2_2b_it",
         help="Model architecture and default checkpoint.",
     )
     parser.add_argument(
@@ -55,7 +49,7 @@ def parse_args(argv: list[str] | None = None) -> Options:
         "--mode",
         choices=("decode", "prefill"),
         default=None,
-        help="Export decode (Gemma4) or prefill (Gemma3 embedding).",
+        help="Export decode or prefill (Gemma2/Gemma3).",
     )
     parser.add_argument(
         "--context-length",
@@ -89,11 +83,6 @@ def parse_args(argv: list[str] | None = None) -> Options:
         help="Static batch size.",
     )
     parser.add_argument(
-        "--use-craft",
-        action="store_true",
-        help="Override checkpoint CRAFT config and enable CRAFT.",
-    )
-    parser.add_argument(
         "--export-node-metadata",
         action="store_true",
         help="Emit FX node names as StableHLO locations.",
@@ -123,10 +112,10 @@ def parse_args(argv: list[str] | None = None) -> Options:
         args.checkpoint_path = MODEL_CHECKPOINTS[args.model]
     if args.output_dir is None:
         args.output_dir = Path(
-            "output_gemma3_300M" if args.model == "gemma3_300M" else "output"
+            f"output_{args.model}" if args.model in PREFILL_ONLY_MODELS else "output"
         )
     if args.mode is None:
-        args.mode = "prefill"
+        args.mode = "prefill" if args.model in PREFILL_ONLY_MODELS else "decode"
     if args.use_kv_cache is None:
         args.use_kv_cache = False
     if args.benchmark_all:
@@ -157,6 +146,13 @@ def validate_args(args: Options) -> None:
         )
     if not args.checkpoint_path.is_dir():
         raise FileNotFoundError(args.checkpoint_path)
+    if args.model == "gemma2_2b_it":
+        if args.mode != "prefill" or args.use_kv_cache:
+            raise ValueError(
+                "Gemma2 2B IT export requires prefill mode without KV cache"
+            )
+        if args.benchmark or args.benchmark_all:
+            raise ValueError("Gemma2 2B IT benchmark mode is not implemented")
     if args.model == "gemma3_300M":
         if args.mode != "prefill" or args.use_kv_cache:
             raise ValueError(
@@ -164,7 +160,5 @@ def validate_args(args: Options) -> None:
             )
         if args.benchmark or args.benchmark_all:
             raise ValueError("Gemma3 300M benchmark mode is not implemented")
-        if args.use_craft:
-            raise ValueError("--use-craft is not supported with Gemma3 300M")
         if args.context_length > 2048:
             raise ValueError("Gemma3 300M context length cannot exceed 2048")

@@ -170,25 +170,57 @@ struct HexagonLWPPass : public ::impl::HexagonLWPPassBase<HexagonLWPPass> {
     return opNames;
   }
 
+  // LWP runs before the HexKL lowering pass.  Keep the call-site probes here
+  // so they cover both ordinary func.call operations and HexKL operations
+  // that become runtime calls later in the pipeline.
+  static bool isCallLike(Operation *op) {
+    if (isa<func::CallOp, func::CallIndirectOp>(op))
+      return true;
+
+    StringRef opName = op->getName().getStringRef();
+    return opName.contains("micro_hmx_") || opName.contains("macro_");
+  }
+
+  static std::string getCallSiteName(Operation *op) {
+    if (auto callee = op->getAttrOfType<FlatSymbolRefAttr>("callee"))
+      return "func.call @" + callee.getValue().str();
+    return op->getName().getStringRef().str();
+  }
+
   void runOnOperation() override {
-    auto func = getOperation();
-    ModuleOp module = func->getParentOfType<ModuleOp>();
+    ModuleOp module = getOperation();
+    if (lwpRecordMode != "timestamps" && lwpRecordMode != "aggregate") {
+      module.emitError("invalid LWP record mode: ") << lwpRecordMode;
+      signalPassFailure();
+      return;
+    }
+    const bool aggregate = lwpRecordMode == "aggregate";
+    const std::string handlerName =
+        aggregate ? "lwp_aggregate_handler" : "lwp_handler";
     MLIRContext *ctx = &getContext();
     OpBuilder builder(module.getContext());
 
     auto i8Ty = IntegerType::get(ctx, 8);
-    auto strType = LLVM::LLVMArrayType::get(i8Ty, 12);
+    auto strType = LLVM::LLVMArrayType::get(i8Ty, handlerName.size() + 1);
     auto i32Ty = IntegerType::get(ctx, 32);
     auto i8PtrTy = LLVMPointerType::get(ctx);
 
+    // Static so ids stay unique across every module instrumented in this
+    // process: lwp_counter is indexed by id and shared, and the infodump is
+    // appended to, so two modules restarting from 1 would collide.
     static int increment_loopId = 1;
 
     // Retrieve an existing LLVM global variable named "handler_name" or
     // create it to store the string "lwp_handler".
     auto getOrCreateHandlerGlobal = [&]() -> LLVM::GlobalOp {
+      // The pass runs once per function, so a module with more than one
+      // function reaches this after the global already exists.
+      if (auto global = module.lookupSymbol<LLVM::GlobalOp>("handler_name"))
+        return global;
+
       OpBuilder::InsertionGuard guard(builder);
       builder.setInsertionPointToStart(module.getBody());
-      auto str = builder.getStringAttr("lwp_handler\0"s);
+      auto str = builder.getStringAttr(handlerName + '\0');
 
       auto global = LLVM::GlobalOp::create(builder, module.getLoc(),
                                            /*type=*/strType,
@@ -220,7 +252,16 @@ struct HexagonLWPPass : public ::impl::HexagonLWPPassBase<HexagonLWPPass> {
 
     // Create the call to the LLVM intrinsic
     auto emitInstrumentationCall = [&](OpBuilder builder, Location loc,
-                                       auto gep, Value id) {
+                                       auto gep, Value id,
+                                       bool isExit = false) {
+      if (aggregate) {
+        auto regionId =
+            cast<IntegerAttr>(id.getDefiningOp<LLVM::ConstantOp>().getValue())
+                .getInt();
+        id = LLVM::ConstantOp::create(
+            builder, loc, i32Ty,
+            builder.getI32IntegerAttr(regionId * 2 + (isExit ? 1 : 0)));
+      }
       auto symbolRef =
           FlatSymbolRefAttr::get(ctx, "llvm.hexagon.instrprof.custom");
       auto instr = LLVM::CallOp::create(builder, loc, TypeRange{}, symbolRef,
@@ -246,70 +287,117 @@ struct HexagonLWPPass : public ::impl::HexagonLWPPassBase<HexagonLWPPass> {
 
     getOrCreateInstrFunc();
 
-    // === Instrument Functions ===
-    {
-      Location loc = func.getLoc();
-      std::vector<int> lines = collectLoc(loc);
-      printLines(lines, increment_loopId, {});
+    // getOps() rather than walk(): collect the functions up front so the probes
+    // inserted below cannot perturb the traversal.
+    SmallVector<func::FuncOp> funcs(module.getOps<func::FuncOp>());
 
-      OpBuilder builder(func.getBody());
+    for (func::FuncOp func : funcs) {
+      if (func.isExternal())
+        continue;
 
-      OpBuilder::InsertionGuard guard(builder);
-      builder.setInsertionPointToStart(&func.getBody().front());
+      // The cached GEP is an operation inside the function it was built for, so
+      // it cannot be shared with the next function.
+      globalGEP = {};
 
-      auto gep = getOrCreateGlobalGEP(builder, loc);
-      auto id = LLVM::ConstantOp::create(
-          builder, loc, i32Ty, builder.getI32IntegerAttr(increment_loopId++));
-
-      emitInstrumentationCall(builder, loc, gep, id);
-
-      func.walk([&](func::ReturnOp retOp) {
-        builder.setInsertionPoint(retOp);
-        emitInstrumentationCall(builder, loc, gep, id);
+      // Collect call-like operations before inserting any probes.  The probes
+      // themselves are LLVM calls and must never become instrumentation
+      // targets.
+      std::vector<Operation *> callSites;
+      func.walk([&](Operation *op) {
+        if (isCallLike(op))
+          callSites.push_back(op);
       });
-    }
 
-    if (!disableLWPLoop) {
-      // === Instrument Loops ===
-      func.walk([&](scf::ForOp forOp) {
-        int depth = getLoopDepth(forOp);
-
-        bool shouldInstrument =
-            (depth == 0) || (depth <= LWPloopDepth && hasSiblingLoop(forOp));
-
-        if (!shouldInstrument)
-          return;
-
-        Location loc = forOp.getLoc();
-        OpBuilder builder(forOp);
-
-        std::vector<std::string> opNames = collectOps(forOp);
+      // === Instrument Functions ===
+      {
+        Location loc = func.getLoc();
         std::vector<int> lines = collectLoc(loc);
+        printLines(lines, increment_loopId, {});
 
-        printLines(lines, increment_loopId, opNames);
+        OpBuilder builder(func.getBody());
+
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToStart(&func.getBody().front());
 
         auto gep = getOrCreateGlobalGEP(builder, loc);
         auto id = LLVM::ConstantOp::create(
             builder, loc, i32Ty, builder.getI32IntegerAttr(increment_loopId++));
 
+        emitInstrumentationCall(builder, loc, gep, id);
+
+        func.walk([&](func::ReturnOp retOp) {
+          builder.setInsertionPoint(retOp);
+          emitInstrumentationCall(builder, loc, gep, id, true);
+        });
+      }
+
+      if (!disableLWPLoop) {
+        // === Instrument Loops ===
+        func.walk([&](scf::ForOp forOp) {
+          int depth = getLoopDepth(forOp);
+
+          bool shouldInstrument =
+              (depth == 0) || (depth <= LWPloopDepth && hasSiblingLoop(forOp));
+
+          if (!shouldInstrument)
+            return;
+
+          Location loc = forOp.getLoc();
+          OpBuilder builder(forOp);
+
+          std::vector<std::string> opNames = collectOps(forOp);
+          std::vector<int> lines = collectLoc(loc);
+
+          printLines(lines, increment_loopId, opNames);
+
+          auto gep = getOrCreateGlobalGEP(builder, loc);
+          auto id = LLVM::ConstantOp::create(
+              builder, loc, i32Ty,
+              builder.getI32IntegerAttr(increment_loopId++));
+
+          {
+            OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPoint(forOp);
+            emitInstrumentationCall(builder, loc, gep, id);
+          }
+
+          {
+            OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointAfter(forOp);
+            emitInstrumentationCall(builder, loc, gep, id, true);
+          }
+        });
+      }
+
+      // === Instrument Call Sites ===
+      for (Operation *callSite : callSites) {
+        Location loc = callSite->getLoc();
+        int callId = increment_loopId++;
+        printLines(collectLoc(loc), callId, {getCallSiteName(callSite)});
+
+        OpBuilder callBuilder(callSite);
+        auto gep = getOrCreateGlobalGEP(callBuilder, loc);
+        auto id = LLVM::ConstantOp::create(
+            callBuilder, loc, i32Ty, callBuilder.getI32IntegerAttr(callId));
+
         {
-          OpBuilder::InsertionGuard guard(builder);
-          builder.setInsertionPoint(forOp);
-          emitInstrumentationCall(builder, loc, gep, id);
+          OpBuilder::InsertionGuard guard(callBuilder);
+          callBuilder.setInsertionPoint(callSite);
+          emitInstrumentationCall(callBuilder, loc, gep, id);
         }
 
         {
-          OpBuilder::InsertionGuard guard(builder);
-          builder.setInsertionPointAfter(forOp);
-          emitInstrumentationCall(builder, loc, gep, id);
+          OpBuilder::InsertionGuard guard(callBuilder);
+          callBuilder.setInsertionPointAfter(callSite);
+          emitInstrumentationCall(callBuilder, loc, gep, id, true);
         }
-      });
+      }
     }
   }
 };
 } // namespace
 
-std::unique_ptr<OperationPass<func::FuncOp>>
+std::unique_ptr<OperationPass<ModuleOp>>
 hexagon::createHexagonLWPPass(const HexagonLWPPassOptions &options) {
   return std::make_unique<HexagonLWPPass>(options);
 }

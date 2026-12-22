@@ -1,12 +1,3 @@
-//===- propagateAlignment.mlir --------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -split-input-file -pass-pipeline='builtin.module(llvm-alignment-propagation{set-memref-alloc-alignment=false})' | FileCheck %s
 
 // -----

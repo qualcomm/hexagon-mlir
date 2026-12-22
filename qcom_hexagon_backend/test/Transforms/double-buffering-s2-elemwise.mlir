@@ -1,12 +1,3 @@
-//===- double-buffering-s2-elemwise.mlir ----------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt -pass-pipeline='builtin.module(func.func(hexagon-double-buffer-generic-s2),cse,canonicalize)' %s | FileCheck %s
 
 // CHECK-LABEL: func.func @kernel

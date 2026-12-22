@@ -24,6 +24,8 @@ export HEXAGON_TOOLS=${HEXAGON_TOOLS}
 export HEXAGON_SDK_VERSION=6.6.0.0
 export HEXAGON_SDK_ROOT=${BASE_DIR}/HEXAGON_SDK/Hexagon_SDK/$HEXAGON_SDK_VERSION
 export HEXKL_ROOT=${BASE_DIR}/HEXKL_DIR/hexkl_addon
+# LLVM install created by scripts/build_hexagon_mlir.sh
+export LLVM_DIR=${BASE_DIR}/LLVM_DIR/llvm-project/build/install
 
 export HEXAGON_ARCH_VERSION=75
 export TRITON_HOME=$HEXAGON_MLIR_ROOT

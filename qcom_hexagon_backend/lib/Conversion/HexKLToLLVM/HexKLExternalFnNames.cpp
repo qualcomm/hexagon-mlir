@@ -46,6 +46,11 @@ std::string hexkl::getHmxRmToAhF16FnName() {
   return fnName;
 }
 
+std::string hexkl::getPackActivationKF16FnName() {
+  static const std::string fnName = "hexkl_pack_activation_k_f16";
+  return fnName;
+}
+
 std::string hexkl::getHmxRmToWhF16FnName() {
   static const std::string fnName = "hexkl_micro_hmx_rm_to_wh_f16";
   return fnName;
@@ -66,9 +71,24 @@ std::string hexkl::getHmxCopyF16ToF32SubmatrixFnName() {
   return fnName;
 }
 
+std::string hexkl::getCopyF16TileFnName() {
+  static const std::string fnName = "hexkl_copy_f16_tile";
+  return fnName;
+}
+
+std::string hexkl::getUnpackAccumulatorF16ToF32FnName() {
+  static const std::string fnName = "hexkl_unpack_accumulator_f16_to_f32";
+  return fnName;
+}
+
 std::string hexkl::getHmxCopySubmatrixTo8bActivationFnName() {
   static const std::string fnName =
-      "hexkl_micro_hmx_copy_submatrix_to_8b_activation";
+      "hexkl_micro_hmx_copy_submatrix_to_8b_activation_hvx";
+  return fnName;
+}
+
+std::string hexkl::getPackActivationKU8FnName() {
+  static const std::string fnName = "hexkl_pack_activation_k_u8";
   return fnName;
 }
 
@@ -77,8 +97,18 @@ std::string hexkl::getHmxRmToWhI8FnName() {
   return fnName;
 }
 
+std::string hexkl::getPackWeightKNI8FnName() {
+  static const std::string fnName = "hexkl_pack_weight_kn_i8";
+  return fnName;
+}
+
 std::string hexkl::getHmxCopy32bToSubmatrixFnName() {
-  static const std::string fnName = "hexkl_micro_hmx_copy_32b_to_submatrix";
+  static const std::string fnName = "hexkl_micro_hmx_copy_32b_to_submatrix_hvx";
+  return fnName;
+}
+
+std::string hexkl::getUnpackAccumulatorNI32FnName() {
+  static const std::string fnName = "hexkl_unpack_accumulator_n_i32";
   return fnName;
 }
 

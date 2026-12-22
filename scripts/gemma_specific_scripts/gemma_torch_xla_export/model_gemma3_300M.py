@@ -1,12 +1,3 @@
-# ===- model_gemma3_300M.py ------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """EmbeddingGemma model loader and fixed-shape embedding forward pass."""
 
 # The checkpoint is a Sentence-Transformers pipeline, not just a Gemma3

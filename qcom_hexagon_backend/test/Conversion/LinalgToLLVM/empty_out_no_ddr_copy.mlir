@@ -1,12 +1,3 @@
-//===- empty_out_no_ddr_copy.mlir -----------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // Verify that a tensor.empty() output does not produce a DDR alloc + copy.
 // The output block arg is read in the body (arith.addf), so isOutsWriteOnly
 // is false and copyToVTCM is called — the fix suppresses the DDR copy.

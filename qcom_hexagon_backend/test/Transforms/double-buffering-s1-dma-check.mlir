@@ -1,12 +1,3 @@
-//===- double-buffering-s1-dma-check.mlir ---------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt -pass-pipeline='builtin.module(func.func(hexagon-double-buffer-generic-s1))' %s | FileCheck %s
 
 // Test that double-buffering is skipped when a copy can't be lowered to a

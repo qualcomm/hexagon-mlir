@@ -1,12 +1,3 @@
-//===- tiling-imperfect-strategies.mlir -----------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt -split-input-file %s -hexagon-tiling="split-tiling-range=false" | FileCheck %s --check-prefix=PAD
 // RUN: linalg-hexagon-opt -split-input-file %s -hexagon-tiling="split-tiling-range=true" | FileCheck %s --check-prefix=SPLIT
 

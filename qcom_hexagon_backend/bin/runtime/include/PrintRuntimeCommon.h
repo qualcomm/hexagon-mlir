@@ -49,8 +49,14 @@ static inline void hexagon_print_scalar_f32_impl(const char *prefix, int hex,
                                                  hexagon_print_emit_fn emit) {
   char buf[128];
   int w;
-  (void)hex;
-  w = snprintf(buf, sizeof(buf), "%s%f", hexagon_print_prefix(prefix), v);
+  if (hex) {
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    w = snprintf(buf, sizeof(buf), "%s%f (0x%08x)",
+                 hexagon_print_prefix(prefix), v, (unsigned)bits);
+  } else {
+    w = snprintf(buf, sizeof(buf), "%s%f", hexagon_print_prefix(prefix), v);
+  }
   hexagon_print_emit_checked(buf, sizeof(buf), w, emit);
 }
 
@@ -77,13 +83,19 @@ static inline void hexagon_print_tensor_f32_impl(const char *prefix, int hex,
   char buf[256];
   int w;
   int64_t cap, i;
-  (void)hex;
   w = snprintf(buf, sizeof(buf), "%s[n=%lld]", hexagon_print_prefix(prefix),
                (long long)n);
   hexagon_print_emit_checked(buf, sizeof(buf), w, emit);
   cap = n < HEXAGON_PRINT_ELEM_CAP ? n : HEXAGON_PRINT_ELEM_CAP;
   for (i = 0; i < cap; ++i) {
-    w = snprintf(buf, sizeof(buf), "  [%lld] %f", (long long)i, data[i]);
+    if (hex) {
+      uint32_t bits;
+      memcpy(&bits, &data[i], sizeof(bits));
+      w = snprintf(buf, sizeof(buf), "  [%lld] %f (0x%08x)", (long long)i,
+                   data[i], (unsigned)bits);
+    } else {
+      w = snprintf(buf, sizeof(buf), "  [%lld] %f", (long long)i, data[i]);
+    }
     hexagon_print_emit_checked(buf, sizeof(buf), w, emit);
   }
   if (n > cap) {

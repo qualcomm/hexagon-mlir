@@ -1,12 +1,3 @@
-//===- dma_copy.mlir ------------------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
   // RUN: linalg-hexagon-opt %s -dma-to-llvm | FileCheck %s
   // CHECK:       llvm.func @hexagon_runtime_dma_wait(i32)
   // CHECK:       llvm.func @hexagon_runtime_dma_start(!llvm.ptr, i32, !llvm.ptr, i32, i32, i32, i32, !llvm.ptr) -> i32

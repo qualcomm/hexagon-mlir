@@ -7,14 +7,14 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Outline every linalg.generic op into its own private func.func and replace
-// the original op with a func.call. The outlined functions are marked with the
-// LLVM `noinline` passthrough attribute so that the downstream LLVM -O3
-// optimizer (which includes the inliner and runs in both translate-to-llvmir
-// and translate-to-obj) does NOT re-merge them back into a single huge
-// function. Keeping the functions separate lets the LLVM backend (llc codegen)
-// and the Hexagon linker process many small functions instead of one
-// monolithic one, reducing llvm->obj and obj->so compile time.
+// Outline every linalg.generic and hexkl.matmul op into its own private
+// func.func and replace the original op with a func.call. The outlined
+// functions are marked with the LLVM `noinline` passthrough attribute so that
+// the downstream LLVM -O3 optimizer (which includes the inliner and runs in
+// both translate-to-llvmir and translate-to-obj) does NOT re-merge them back
+// into a single huge function. Keeping the functions separate lets the LLVM
+// backend (llc codegen) and the Hexagon linker process many small functions
+// instead of one monolithic one, reducing llvm->obj and obj->so compile time.
 //
 // The op's tensor operands (inputs + inits) and any values captured from above
 // (e.g. hoisted scalars / constants used inside the region) become function
@@ -22,6 +22,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "hexagon/Dialect/HexKL/IR/HexKLDialect.h"
 #include "hexagon/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -46,11 +47,17 @@ namespace {
 static bool isGeneratedOutlineHelper(func::FuncOp func) {
   StringRef name = func.getSymName();
   return name.starts_with("__outlined_generic_") ||
-         name.starts_with("__merged_outlined_generic_");
+         name.starts_with("__merged_outlined_generic_") ||
+         name.starts_with("__outlined_hexkl_");
 }
 
 struct OutlineLinalgGenericPass
     : public ::impl::OutlineLinalgGenericBase<OutlineLinalgGenericPass> {
+  void getDependentDialects(DialectRegistry &registry) const override {
+    registry.insert<func::FuncDialect, linalg::LinalgDialect,
+                    hexkl::HexKLDialect, LLVM::LLVMDialect>();
+  }
+
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
     MLIRContext *ctx = moduleOp.getContext();
@@ -59,11 +66,18 @@ struct OutlineLinalgGenericPass
     // recurse into the functions we create (which contain a generic each).
     // Entry points can be private by the time this pass runs. Skip only
     // helpers emitted by this pass or FindIdenticalLinalgGenericsPass.
-    SmallVector<linalg::GenericOp> generics;
+    SmallVector<Operation *> outlineOps;
     for (auto func : moduleOp.getOps<func::FuncOp>()) {
       if (func.isExternal() || isGeneratedOutlineHelper(func))
         continue;
-      func.walk([&](linalg::GenericOp op) { generics.push_back(op); });
+      func.walk([&](Operation *op) {
+        if (isa<linalg::GenericOp>(op))
+          outlineOps.push_back(op);
+        // Keep hexkl matmuls behind the same noinline boundary as large
+        // generics.
+        else if (isa<hexkl::MatmulOp>(op))
+          outlineOps.push_back(op);
+      });
     }
 
     // `noinline` passthrough attr forwarded by FuncToLLVM -> llvm.func and then
@@ -77,8 +91,9 @@ struct OutlineLinalgGenericPass
 
     unsigned counter = 0;
     unsigned outlinedCount = 0;
-    for (linalg::GenericOp op : generics) {
-      Location loc = op.getLoc();
+    unsigned hexklCounter = 0;
+    for (Operation *op : outlineOps) {
+      Location loc = op->getLoc();
 
       // Operands of the op (input + init/output tensors).
       SmallVector<Value> callArgs(op->getOperands().begin(),
@@ -100,7 +115,9 @@ struct OutlineLinalgGenericPass
       auto fnType = moduleBuilder.getFunctionType(argTypes, resultTypes);
       std::string fnName;
       do {
-        fnName = ("__outlined_generic_" + Twine(counter++)).str();
+        fnName = isa<linalg::GenericOp>(op)
+                     ? ("__outlined_generic_" + Twine(counter++)).str()
+                     : ("__outlined_hexkl_" + Twine(hexklCounter++)).str();
       } while (symbolTable.lookup(fnName));
 
       // Create the outlined function before the module terminator.
@@ -110,7 +127,6 @@ struct OutlineLinalgGenericPass
           func::FuncOp::create(moduleBuilder, loc, fnName, fnType);
       outlinedFunc.setPrivate();
       outlinedFunc->setAttr("passthrough", noInlineAttr);
-
       // Build the body: map each call argument to the corresponding block arg,
       // clone the generic, and return its results.
       Block *entry = outlinedFunc.addEntryBlock();
@@ -119,7 +135,8 @@ struct OutlineLinalgGenericPass
       for (auto [val, arg] : llvm::zip(callArgs, entry->getArguments()))
         mapping.map(val, arg);
 
-      Operation *cloned = bodyBuilder.clone(*op.getOperation(), mapping);
+      // Cloning retains operation metadata; helper arguments need no markers.
+      Operation *cloned = bodyBuilder.clone(*op, mapping);
       func::ReturnOp::create(bodyBuilder, loc, cloned->getResults());
 
       // Replace the original op with a call to the outlined function.

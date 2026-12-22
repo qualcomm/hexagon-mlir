@@ -46,9 +46,15 @@ struct MatmulOpInterface
         getBuffer(rewriter, matmulOp.getOuts(), options, state);
     if (failed(outputBuffer))
       return failure();
-    hexkl::MatmulOp::create(rewriter, matmulOp.getLoc(),
-                            /*result=*/TypeRange(), *inputBuffer, *inputBuffer2,
-                            *outputBuffer);
+    auto bufferOp = hexkl::MatmulOp::create(
+        rewriter, matmulOp.getLoc(),
+        /*result=*/TypeRange(), *inputBuffer, *inputBuffer2, *outputBuffer);
+    // Rebuilding the op must retain WH storage; otherwise lowering packs it
+    // again.
+    for (StringRef name :
+         {"rhs_prepacked_wh", "rhs_prepacked_layout", "hexkl.activation_scale"})
+      if (Attribute attr = matmulOp->getAttr(name))
+        bufferOp->setAttr(name, attr);
     replaceOpWithBufferizedValues(rewriter, op, *outputBuffer);
     return success();
   }

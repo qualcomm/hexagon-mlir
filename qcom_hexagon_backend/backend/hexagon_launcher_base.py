@@ -13,10 +13,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-try:
-    from torch import Tensor  # For type annotations
-except ImportError:
-    Tensor = object  # type: ignore
+from torch import Tensor  # For type annotations
 from triton.backends.qcom_hexagon_backend import knobs
 from triton.backends.qcom_hexagon_backend.hexagon_executor import HexagonExecutor
 
@@ -48,6 +45,8 @@ class WrapperGeneratorStrings:
         self.input_tensor_name = "T"
         self.memrefdesc_name = "dt"
         self.scalar_name = "S"
+        self.scalar_tensor_name = "ST"
+        self.scalar_memrefdesc_name = "sdt"
         self.output_tensor_name = "O"
 
         self.input_wrapper_name = "wrDt"
@@ -60,6 +59,15 @@ class WrapperGeneratorStrings:
         self.scalar_init_template = (
             """{scalar_ctype} {scalar_prefix}{i} = {scalar_val}; \n"""
         )
+        # MLIR _mlir_ciface_ ABI: scalars are passed as rank-0 memref descriptors.
+        self.scalar_as_rank0_init_template = (
+            """Tensor<{scalar_ctype}, 0> {scalar_tensor_prefix}{i};\n"""
+            """MemRefDescriptor<{scalar_ctype}, 0> *{scalar_memrefdesc_name}{i} = {scalar_tensor_prefix}{i}.toMemRefDesc();\n"""
+            """*{scalar_memrefdesc_name}{i}->aligned = ({scalar_ctype}){scalar_val}; \n"""
+        )
+        self.extern_llvm_func_args_scalar_rank0 = (
+            """MemRefDescriptor<{scalar_ctype}, 0> *, """
+        )
 
         self.result_tensor_init_template = """
     Tensor<{tensor_ctype}, {tensor_rank}> {output_tensor_prefix}{i}(r->r{i}, MemType::HEAP, 128);\n"""
@@ -69,7 +77,8 @@ class WrapperGeneratorStrings:
         self.extern_llvm_func_with_return_args = (
             """ MemRefDescriptor<{tensor_ctype}, {tensor_rank}> *, """
         )
-        self.result_struct_init = """FuncResult *r = new FuncResult;\n"""
+        # Stack ownership also handles an early return on I/O failure.
+        self.result_struct_init = """FuncResult result{};\nFuncResult *r = &result;\n"""
         self.result_struct_def = """
 struct FuncResult
 {{{result_fields}
@@ -81,9 +90,9 @@ struct FuncResult
             """extern "C" void {kernel_name}({function_arg_string});"""
         )
         self.extern_llvm_func_call = """{func_name}({descriptor_string});\n"""
-        self.load_from_file_string = """{input_tensor_prefix}{idx}.load_from_file("{path}/{file_name}_t{idx}.raw");\n"""
-        self.load_from_file_chunked_string = """{input_tensor_prefix}{idx}.load_from_file_chunked("{path}/{file_name}_t{idx}.raw");\n"""
-        self.dump_to_file_string = """{output_tensor_prefix}{idx}.dump_to_file("{path}/{file_name}_o{idx}.raw");\n"""
+        self.load_from_file_string = """if (!{input_tensor_prefix}{idx}.load_from_file("{path}/{file_name}_t{idx}.raw")) {{ {failure_statement} }}\n"""
+        self.load_from_file_chunked_string = """if (!{input_tensor_prefix}{idx}.load_from_file_chunked("{path}/{file_name}_t{idx}.raw")) {{ {failure_statement} }}\n"""
+        self.dump_to_file_string = """if (!{output_tensor_prefix}{idx}.dump_to_file("{path}/{file_name}_o{idx}.raw")) {{ {failure_statement} }}\n"""
         self.call_lwp = """WriteLWPOutput("{path}/{fname}.json");\n"""
 
         self.func_call_and_benchmarking = """
@@ -161,6 +170,8 @@ class HexagonWrapperGenerator:
         self.common_strings = common_strings
         self.enable_lwp = options["enableLWP"]
         self.chunked_file_loads = options.get("chunkedFileLoads", False)
+        # Triton passes scalars by value; MLIR ciface wrappers override this.
+        self.scalars_as_rank0 = False
 
     def generate_input_declarations(self):
         """
@@ -194,6 +205,16 @@ class HexagonWrapperGenerator:
                         ).lstrip()
                     )
                 formatted_tensor_string += tensor_declaration
+            elif self.scalars_as_rank0:
+                formatted_tensor_string += (
+                    self.common_strings.scalar_as_rank0_init_template.format(
+                        i=inp.idx,
+                        scalar_ctype=inp.dtype,
+                        scalar_val=inp.value,
+                        scalar_tensor_prefix=self.common_strings.scalar_tensor_name,
+                        scalar_memrefdesc_name=self.common_strings.scalar_memrefdesc_name,
+                    ).lstrip()
+                )
             else:
                 scalar_declaration = self.common_strings.scalar_init_template.format(
                     i=inp.idx,
@@ -221,6 +242,12 @@ class HexagonWrapperGenerator:
                             tensor_ctype=inp.dtype, tensor_rank=inp.rank
                         )
                     )
+            elif self.scalars_as_rank0:
+                extern_args = (
+                    self.common_strings.extern_llvm_func_args_scalar_rank0.format(
+                        scalar_ctype=inp.dtype
+                    )
+                )
             else:
                 extern_args = self.common_strings.extern_llvm_func_args_scalar.format(
                     scalar_ctype=inp.dtype
@@ -243,9 +270,12 @@ class HexagonWrapperGenerator:
                     f"{self.common_strings.memrefdesc_name}{inp.idx}, "
                 )
             else:
-                function_call_descriptor_string += (
-                    f"{self.common_strings.scalar_name}{inp.idx}, "
+                scalar_name = (
+                    self.common_strings.scalar_memrefdesc_name
+                    if self.scalars_as_rank0
+                    else self.common_strings.scalar_name
                 )
+                function_call_descriptor_string += f"{scalar_name}{inp.idx}, "
         return function_call_descriptor_string[:-2]
 
     def generate_llvm_function_call(self):
@@ -273,8 +303,6 @@ class HexagonWrapperGenerator:
 
         formatted_result_string = ""
 
-        # TODO: Currently skipping returning scalar values, since writing mechanism is not in place.
-        # To be updated later with the usecase which returns scalar values.
         for idx, ret in enumerate(self.output_profs):
             if ret.rank:
                 tensor_declaration = (
@@ -309,7 +337,9 @@ class HexagonWrapperGenerator:
             return self.common_strings.result_struct_init
         return ""
 
-    def generate_tensor_read_from_file_calls(self, file_name, exec_dir):
+    def generate_tensor_read_from_file_calls(
+        self, file_name, exec_dir, failure_statement="return -1;"
+    ):
         """Generates calls to read tensors from file"""
         read_from_file_string = ""
 
@@ -326,6 +356,7 @@ class HexagonWrapperGenerator:
                     idx=tensor_idx,
                     path=exec_dir,
                     file_name=file_name,
+                    failure_statement=failure_statement,
                 )
                 read_from_file_string += write_call
         return read_from_file_string
@@ -337,25 +368,31 @@ class HexagonWrapperGenerator:
             )
         return ""
 
-    def generate_tensor_write_to_file_calls(self, fname, exec_dir):
+    def get_file_output_profiles(self):
+        if self.output_profs:  # Frontends do not collect rank-zero output files.
+            return [out for out in self.output_profs if out.rank]
+        return [
+            inp for inp in self.input_profs if inp.input_type == "tensor" and inp.rank
+        ]
+
+    def generate_tensor_write_to_file_calls(
+        self, fname, exec_dir, failure_statement="return -1;"
+    ):
         """Generates calls to dump tensors to file"""
         if len(self.output_profs) > 0:
-            profs = self.output_profs
             prefix = self.common_strings.output_tensor_name
         else:
-            profs = self.input_profs
             prefix = self.common_strings.input_tensor_name
 
         write_to_file_string = ""
-        for out in profs:
-            # TODO: add scalar/bool support
-            if out.rank:
-                write_to_file_string += self.common_strings.dump_to_file_string.format(
-                    output_tensor_prefix=prefix,
-                    idx=out.idx,
-                    path=exec_dir,
-                    file_name=fname,
-                )
+        for out in self.get_file_output_profiles():
+            write_to_file_string += self.common_strings.dump_to_file_string.format(
+                output_tensor_prefix=prefix,
+                idx=out.idx,
+                path=exec_dir,
+                file_name=fname,
+                failure_statement=failure_statement,
+            )
         return write_to_file_string
 
     def generate_cpp_code_headers(self) -> str:
@@ -432,6 +469,7 @@ class MLIRHexagonWrapperGenerator(HexagonWrapperGenerator):
             MLIRWrapperGeneratorStrings(),
             options,
         )
+        self.scalars_as_rank0 = True
 
     def generate_llvm_function_signature(self):
         """Generate lowered LLVM function definition to be called from CPP launcher."""
@@ -595,33 +633,36 @@ class HexagonLauncherBase:
         print("==> renamed kernel symbol main -> mlir_kernel_main", flush=True)
 
     def generate_input_output_paths(
-        self, directory: Path, file_name: str, wrapper: HexagonWrapperGenerator
+        self,
+        directory: Path,
+        file_name: str,
+        wrapper: HexagonWrapperGenerator,
+        write_inputs: bool = True,
     ) -> tuple[list[Path], list[Path]]:
-        input_paths = []
-        output_paths = []
+        """Return (input, output) .raw paths.
+
+        With write_inputs=False the inputs are already on the device (reused
+        directory) and are neither serialized locally nor pushed.
+        """
+        input_paths: list[Path] = []
+        output_paths: list[Path] = []
 
         for inp in wrapper.input_profs:
             if inp.input_type == "tensor":
                 i = inp.idx
                 data = inp.value
                 input_path = directory / f"{file_name}_t{i}.raw"
-                with open(input_path, "wb") as file:
-                    file.write(data.numpy().tobytes())
-                input_paths.append(input_path)
+                if write_inputs:
+                    with open(input_path, "wb") as file:
+                        file.write(data.numpy().tobytes())
+                    input_paths.append(input_path)
 
-        # The output path count is provided by the frontend. There are
-        # several cases (writing back ptrs, return values, or both)
-        # that must be handled accordingly
-        output_tensor_path_count = self.get_output_tensor_path_count(wrapper)
-        for i in range(output_tensor_path_count):
-            output_path = directory / f"{file_name}_o{i}.raw"
+        # Use the same profiles and indices as the generated writer.
+        for out in wrapper.get_file_output_profiles():
+            output_path = directory / f"{file_name}_o{out.idx}.raw"
             output_paths.append(output_path)
 
         return input_paths, output_paths
-
-    @staticmethod
-    def get_output_tensor_path_count(wrapper_generator: HexagonWrapperGenerator):
-        raise NotImplementedError("Unimplemented- requires definition by frontend.")
 
     # Ask the HexagonWrapperGenerator `wrapper_generator` to generate the wrapper for `file_name`, which is then written to disk,
     # knowing that the execution folder (either on device or local) will be `exec_dir`
@@ -650,9 +691,13 @@ class HexagonLauncherBase:
         """
         Generates the input and output paths and runs the kernel
         """
-        # Generate input/output paths
+        # With a reused device directory the inputs are already on the device,
+        # so skip the (slow) local serialization and the push.
         input_tensor_paths, output_tensor_paths = self.generate_input_output_paths(
-            local_dir, filename_without_ext, wrapper_generator
+            local_dir,
+            filename_without_ext,
+            wrapper_generator,
+            write_inputs=not hexec.reuse_device_dir,
         )
         # Run the kernel
         results = hexec.run(

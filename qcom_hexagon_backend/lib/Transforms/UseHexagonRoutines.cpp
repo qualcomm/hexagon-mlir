@@ -71,12 +71,14 @@ getOrCreateFunc(Operation *op, std::string fnName, PatternRewriter &rewriter,
   return fnNameAttr;
 }
 
-// Map of LLVM ops to Custom routine names.
-
-static FailureOr<std::string> LLVMOpToHexagonRountineName(const Operation *op) {
+// Map LLVM ops to Hexagon routine names.
+static FailureOr<std::string>
+LLVMOpToHexagonRountineName(const Operation *op, bool useSchraudolphExp) {
   return TypeSwitch<const Operation *, FailureOr<std::string>>(op)
-      .Case<LLVM::ExpOp>(
-          [](auto ty) { return FailureOr<std::string>(std::string("exp")); })
+      .Case<LLVM::ExpOp>([useSchraudolphExp](auto ty) {
+        return FailureOr<std::string>(
+            std::string(useSchraudolphExp ? "exp_schraudolph" : "exp"));
+      })
       .Case<LLVM::Exp2Op>(
           [](auto ty) { return FailureOr<std::string>(std::string("pow")); })
       .Case<LLVM::PowOp>(
@@ -136,11 +138,14 @@ static std::string getSuffix(Operation *op) {
 
 // Generate function name using the LLVM ops to routine name map and the
 // operand types in the operation.
-static FailureOr<std::string> getFnName(Operation *op) {
-  FailureOr<std::string> fnName = LLVMOpToHexagonRountineName(op);
+static FailureOr<std::string> getFnName(Operation *op, bool useSchraudolphExp) {
+  std::string suffix = getSuffix(op);
+  // Schraudolph is available only for f32 vectors.
+  FailureOr<std::string> fnName =
+      LLVMOpToHexagonRountineName(op, useSchraudolphExp && suffix == "vf");
   if (failed(fnName))
     return failure();
-  return "_hexagon_runtime_" + fnName.value() + "__" + getSuffix(op);
+  return "_hexagon_runtime_" + fnName.value() + "__" + suffix;
 }
 
 static std::optional<std::pair<Type, unsigned>>
@@ -519,7 +524,9 @@ public:
 template <typename LLVMOp>
 class NativeVectorFloatOps : public OpRewritePattern<LLVMOp> {
 public:
-  using OpRewritePattern<LLVMOp>::OpRewritePattern;
+  NativeVectorFloatOps(MLIRContext *context, bool useSchraudolphExp)
+      : OpRewritePattern<LLVMOp>(context),
+        useSchraudolphExp(useSchraudolphExp) {}
 
   LogicalResult matchAndRewrite(LLVMOp op,
                                 PatternRewriter &rewriter) const override {
@@ -527,7 +534,7 @@ public:
     // Only process ops with native vector( or size that is factor of native
     // vector width) operands and results and with #results == 1 and
     // #operands == 1 or 2.
-    FailureOr<std::string> fnName = getFnName(op);
+    FailureOr<std::string> fnName = getFnName(op, useSchraudolphExp);
     if (failed(fnName) || op->getNumResults() != 1 ||
         (op->getNumOperands() != 1 && op->getNumOperands() != 2) ||
         !allNativeVectorFactorTypes(op)) {
@@ -553,37 +560,58 @@ public:
         op.getOperation(), rewriter, op->getOperand(0),
         op->getResult(0).getType(), fnName.value());
   }
+
+private:
+  bool useSchraudolphExp;
 };
 
-void populateEnableHexagonRoutinesPattern(RewritePatternSet &patterns) {
+void populateEnableHexagonRoutinesPattern(RewritePatternSet &patterns,
+                                          bool useSchraudolphExp) {
   // Add pattern to detect 1.0/sqrt(x) and convert directly to Hexagon rsqrt
   patterns.insert<FDivSqrtToHexagonRsqrtPattern>(patterns.getContext());
 
   // Add patterns to convert intrinsics to Hexagon runtime calls
-  patterns.insert<NativeVectorFloatOps<LLVM::ExpOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::Exp2Op>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::PowOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::SinOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::ASinOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::CosOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::ACosOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::TanOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::ATanOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::TanhOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::SqrtOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::FFloorOp>>(patterns.getContext());
-  patterns.insert<NativeVectorFloatOps<LLVM::FCeilOp>>(patterns.getContext());
+  patterns.insert<NativeVectorFloatOps<LLVM::ExpOp>>(patterns.getContext(),
+                                                     useSchraudolphExp);
+  patterns.insert<NativeVectorFloatOps<LLVM::Exp2Op>>(patterns.getContext(),
+                                                      false);
+  patterns.insert<NativeVectorFloatOps<LLVM::PowOp>>(patterns.getContext(),
+                                                     false);
+  patterns.insert<NativeVectorFloatOps<LLVM::SinOp>>(patterns.getContext(),
+                                                     false);
+  patterns.insert<NativeVectorFloatOps<LLVM::ASinOp>>(patterns.getContext(),
+                                                      false);
+  patterns.insert<NativeVectorFloatOps<LLVM::CosOp>>(patterns.getContext(),
+                                                     false);
+  patterns.insert<NativeVectorFloatOps<LLVM::ACosOp>>(patterns.getContext(),
+                                                      false);
+  patterns.insert<NativeVectorFloatOps<LLVM::TanOp>>(patterns.getContext(),
+                                                     false);
+  patterns.insert<NativeVectorFloatOps<LLVM::ATanOp>>(patterns.getContext(),
+                                                      false);
+  patterns.insert<NativeVectorFloatOps<LLVM::TanhOp>>(patterns.getContext(),
+                                                      false);
+  patterns.insert<NativeVectorFloatOps<LLVM::SqrtOp>>(patterns.getContext(),
+                                                      false);
+  patterns.insert<NativeVectorFloatOps<LLVM::FFloorOp>>(patterns.getContext(),
+                                                        false);
+  patterns.insert<NativeVectorFloatOps<LLVM::FCeilOp>>(patterns.getContext(),
+                                                       false);
 }
 
 struct HexagonLLVMEnableHexagonRoutinesPass
     : public ::impl::HexagonLLVMEnableHexagonRoutinesBase<
           HexagonLLVMEnableHexagonRoutinesPass> {
 public:
+  explicit HexagonLLVMEnableHexagonRoutinesPass(
+      HexagonLLVMEnableHexagonRoutinesOptions options = {})
+      : HexagonLLVMEnableHexagonRoutinesBase(options) {}
+
   void runOnOperation() override {
 
     auto moduleOp = getOperation();
     RewritePatternSet patterns(moduleOp.getContext());
-    populateEnableHexagonRoutinesPattern(patterns);
+    populateEnableHexagonRoutinesPattern(patterns, useSchraudolphExp);
     if (failed(applyPatternsGreedily(moduleOp, std::move(patterns)))) {
       return signalPassFailure();
     }
@@ -598,6 +626,7 @@ public:
 } // namespace
 
 std::unique_ptr<OperationPass<ModuleOp>>
-hexagon::createHexagonLLVMEnableHexagonRoutinesPass() {
-  return std::make_unique<HexagonLLVMEnableHexagonRoutinesPass>();
+hexagon::createHexagonLLVMEnableHexagonRoutinesPass(
+    const HexagonLLVMEnableHexagonRoutinesOptions &options) {
+  return std::make_unique<HexagonLLVMEnableHexagonRoutinesPass>(options);
 }

@@ -22,12 +22,13 @@ from triton.backends.compiler import BaseBackend, GPUTarget
 
 # Temporary measure to compile .so for HTP without calling the Triton driver
 from triton.backends.qcom_hexagon_backend import knobs
+from triton.backends.qcom_hexagon_backend.hexagon_executor import HexagonExecutor
 from triton.backends.qcom_hexagon_backend.utils import (
     PackedMetadata,
     parse_return_types,
 )
 
-from .hexagon_options import HexagonOptions, is_mlir_nsp_sharded
+from .hexagon_options import HexagonOptions
 
 # This file is part of a small subset of python files that uses some type-annotations
 # and it passes type-verification with mypy (a type checker).
@@ -75,18 +76,7 @@ _TENSOR_SHAPE_RE = re.compile(r"tensor<((?:\d+x)+)")
 
 
 def check_tensor_numel(mod, opt) -> None:
-    """Reject tensors above the upstream limit unless NSP sharding splits them.
-
-    Only MLIR-level NSP sharding (enableNSPSharding without
-    nspShardingSemantics) partitions whole-matrix blocks across the workers,
-    so each worker only loads its shard.  Without it, such a tensor would be
-    materialized in full.
-    """
-    if is_mlir_nsp_sharded(
-        getattr(opt, "enableNSPSharding", False),
-        getattr(opt, "nspShardingSemantics", False),
-    ):
-        return
+    """Reject tensors above the upstream limit."""
     for match in _TENSOR_SHAPE_RE.finditer(str(mod)):
         numel = 1
         for dim in match.group(1).rstrip("x").split("x"):
@@ -133,9 +123,6 @@ def ttir_to_ttsharedir(mod, options):
         dst_path = tmpdir / "ttshared.mlir"
         src_path.write_text(ttir_code)
         triton_shared_opt_path = _get_triton_shared_opt_path()
-        # Note: enable-modulo-support was moved to --triton-to-structured in
-        # triton_shared; --triton-to-linalg-experimental no longer exposes it
-        # and always enables modulo support internally via its sub-pass.
         subprocess.check_call(
             [
                 triton_shared_opt_path,
@@ -150,7 +137,20 @@ def ttir_to_ttsharedir(mod, options):
 
 
 def _populate_metadata_after_lowering(mlir_mod, options, metadata):
-    """Populate metadata after lowering."""
+    """Populate metadata after lowering for both output paths."""
+    # Triton seeds metadata with every option. pack_metadata() accesses this option, so
+    # make sure it is always present.
+    metadata.setdefault("nspShardingSemantics", False)
+    metadata["lwpRecordMode"] = getattr(options, "lwpRecordMode", "timestamps")
+
+    # Tile-search outputs are added to the module by the lowering pipeline, so
+    # callers must invoke this helper after translation.
+    metadata["numMTiles"] = qcom_hexagon_backend.get_func_i64_attr(
+        mlir_mod, metadata["name"], "hexkl_hmx.num_m_tiles", 0
+    )
+    metadata["executionMode"] = qcom_hexagon_backend.get_func_str_attr(
+        mlir_mod, metadata["name"], "hexkl_hmx.execution_mode", ""
+    )
     # Small matmuls may be sharded over fewer cores than requested. The
     # launcher must dispatch exactly the grid selected by the sharding pass.
     metadata["nspCores"] = (
@@ -215,12 +215,14 @@ def ttsharedir_to_obj(mod: str, options, metadata={}) -> bytes:
 
 # Temporary measure for .so generation, only for Triton-HTP integration
 def obj_to_so(mod, metadata={}) -> str:
-    from triton.backends.qcom_hexagon_backend.hexagon_executor import HexagonExecutor
     tmpdir = Path(tempfile.mkdtemp())
     kernel_code = tmpdir / f"{metadata['name']}.o"
     kernel_code.write_bytes(mod)
     so_path = HexagonExecutor(
-        "", compile_only=True, enable_lwp=metadata.get("enableLWP", False)
+        "",
+        compile_only=True,
+        enable_lwp=metadata.get("enableLWP", False),
+        lwp_record_mode=metadata.get("lwpRecordMode", "timestamps"),
     ).generate_shared_object("", kernel_code, htp_kernel_gen=True)
     # Triton's build pipeline caches this stage's output as the compiled
     # artifact, so keep the return type str regardless of what
@@ -271,19 +273,18 @@ class HexagonBackend(BaseBackend):
     def parse_options(self, opts) -> Any:
         # HEXAGON_ENABLE_ACCURACY lets the user opt out of optimizations that
         # trade numerical accuracy for speed and can therefore cause result
-        # mismatches. It maps onto the erf/gelu tanh-composite approximations,
-        # which are the fast default and are disabled here when accuracy is
-        # requested so those ops fall back to their eager-consistent variants.
-        # Setting the option bools here (in addition to the trace-time selection
-        # in libdevice.py) folds the choice into the compile hash, so accurate
-        # and fast kernels are cached separately. setdefault leaves any explicit
-        # per-kernel override in opts untouched.
+        # mismatches. It is a single global switch (applies to the DSP backend) that maps onto the specific per-optimization option flags
+        # -- currently the erf/gelu tanh-composite approximations, which are the
+        # fast default and are disabled here when accuracy is requested so those
+        # ops fall back to their eager-consistent variants. Setting the option
+        # bools here (in addition to the trace-time selection in libdevice.py)
+        # folds the choice into the compile hash, so accurate and fast kernels
+        # are cached separately. setdefault leaves any explicit per-kernel
+        # override in opts untouched.
         enable_accuracy = knobs.hexagon.enable_accuracy
 
         args = {
-            k: opts[k]
-            for k in HexagonOptions.__dataclass_fields__.keys()
-            if k in opts
+            k: opts[k] for k in HexagonOptions.__dataclass_fields__.keys() if k in opts
         }
         if enable_accuracy:
             args.setdefault("enableErfTanhApprox", False)
@@ -367,7 +368,6 @@ class HexagonBackend(BaseBackend):
                     src, options, metadata
                 )
         else:  # Default compilation pipeline
-            assert options.device_type == "hexagon"
             stages["o"] = lambda src, metadata: ttsharedir_to_obj(
                 src, options, metadata
             )
@@ -421,9 +421,22 @@ class HexagonBackend(BaseBackend):
             enableMultiThreading=metadata.enableMultiThreading,
             enableThreadedDispatch=metadata.enableThreadedDispatch,
             enableLWP=metadata.enableLWP,
+            enableHMX=metadata.enableHMX,
             enableHexKL=metadata.enableHexKL,
+            rhsMulticastMode=metadata.rhsMulticastMode,
+            lhsMulticastMode=metadata.lhsMulticastMode,
+            numMTiles=metadata.numMTiles,
+            executionMode=metadata.executionMode,
             hexKLMode=metadata.hexKLMode,
             num_threads=metadata.num_threads,
+            nspShardingSemantics=metadata.nspShardingSemantics,
+            enableNSPSharding=metadata.enableNSPSharding,
+            nspCores=metadata.nspCores,
+            nspCount=metadata.nspCount,
+            nspThreads=metadata.nspThreads,
+            hmxVtcmBudgetBytes=metadata.hmxVtcmBudgetBytes,
+            hmxN32GroupLimit=metadata.hmxN32GroupLimit,
+            lwpRecordMode=getattr(metadata, "lwpRecordMode", "timestamps"),
         )
 
     def get_module_map(self) -> dict[str, ModuleType]:

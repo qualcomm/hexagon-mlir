@@ -27,6 +27,11 @@ getVTCMTilingOptions(linalg::LinalgOp op,
                      SmallVector<bool> &fullTensorOperands,
                      int64_t vtcmBudget = 0);
 
+/// Returns true when a pure elementwise generic only flows to known terminal
+/// output uses through recognized tensor-forwarding operations. Unknown uses
+/// and downstream computation return false so those producers remain staged.
+bool isTerminalElementwiseGeneric(linalg::GenericOp op);
+
 SmallVector<int64_t> getInitialTileSize(linalg::LinalgOp);
 std::optional<SmallVector<int64_t>>
 determineTileSizes(linalg::LinalgOp, int64_t vtcmBudget = 0,

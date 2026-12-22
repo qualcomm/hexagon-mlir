@@ -49,6 +49,10 @@ def LinalgToLLVM : Pass<"linalg-to-llvm", "mlir::ModuleOp"> {
     Option<"fusionDoMultiUse", "fdmu", "bool",
            /*default=*/"true",
            "Do multi-use fusion">,
+    Option<"fusionElementwiseOnly", "feo", "bool",
+           /*default=*/"false",
+           "Only fuse into elementwise (all-parallel) consumers; skip fusion "
+           "when the consumer has any reduction iterator type">,
     Option<"useInterchangeVector", "use-interchange-vector", "bool",
            /*default=*/"false",
            "Use interchange vector in the HexagonTiling pass"
@@ -97,6 +101,14 @@ def LinalgToLLVM : Pass<"linalg-to-llvm", "mlir::ModuleOp"> {
     Option<"enableVTCMTiling", "enable-vtcm-tiling", "bool",
           /*default=*/"true",
           "enable lowering linalg-on-tensors (DDR) to tiled-compute on VTCM">,
+    Option<"vaChunkBytes", "va-chunk-bytes", "int64_t",
+          /*default=*/"1048576",
+          "Size threshold in bytes for simpleExtendVA fd-backed mappings "
+          "(default 1 MB = 1048576)">,
+    Option<"simpleExtendVA", "simple-extend-va", "bool",
+          /*default=*/"false",
+          "Replace large memref args with i32 fds and insert "
+          "map_pa_to_va at first use.">,
     Option<"scratch", "scratch", "int64_t",
           /*default=*/"0",
           "per-instance VTCM scratch size in bytes (0 = disabled). When >0, "
@@ -123,6 +135,25 @@ def LinalgToLLVM : Pass<"linalg-to-llvm", "mlir::ModuleOp"> {
           /*default=*/"\"micro\"",
           "HexKL API mode: 'micro' (default), 'macro', or 'micro-daemon' "
           "(dedicated-HMX-thread model)">,
+    Option<"hmxVtcmBudgetBytes", "hmx-vtcm-budget-bytes", "int64_t",
+          /*default=*/"524288",
+          "Per-worker VTCM budget for the HMX micro-daemon path in bytes">,
+    Option<"hmxN32GroupLimit", "hmx-n32-group-limit", "int64_t",
+          /*default=*/"0",
+          "Maximum N32 tiles per HMX output group (0 selects the largest fit)">,
+    Option<"hexKLActScaleFile", "hexkl-act-scale-file", "std::string",
+          /*default=*/"\"\"",
+          "JSON file mapping function names to activation scale factors for "
+          "HexKL micro. Produced by compute_hexkl_scales.py.">,
+    Option<"hexKLRuntimeReuseSchedule", "hexkl-runtime-reuse-schedule",
+          "std::string", /*default=*/"\"\"",
+          "Runtime WH schedule; omitted selects single-strip for HexKL micro, "
+          "legacy otherwise">,
+    Option<"hexKLRuntimeReuseVtcmBudgetBytes",
+          "hexkl-runtime-reuse-vtcm-budget-bytes", "int64_t",
+          /*default=*/"8388608",
+          "Positive per-matmul VTCM planning budget in bytes for HexKL "
+          "runtime WH reuse (default 8 MiB)">,
     Option<"enableCollapseAddressSpace", "enable-collapse-address-space", "bool",
           /*default=*/"true",
           "replace llvm.ptr<1> with llvm.ptr at last stage of convert-to-llvm">,
@@ -144,6 +175,9 @@ def LinalgToLLVM : Pass<"linalg-to-llvm", "mlir::ModuleOp"> {
     Option<"enableLWP", "enable-lwp", "bool",
            /*default=*/"false",
            "Flag to enable/disable lwp instrumentation">,
+    Option<"lwpRecordMode", "lwp-record-mode", "std::string",
+           /*default=*/"\"timestamps\"",
+           "LWP recording mode: timestamps or aggregate">,
     Option<"enableBroadcastedReductionToButterfly",
            "enable-broadcasted-reduction-to-butterfly", "bool",
            /*default=*/"false",
@@ -191,10 +225,18 @@ def LinalgToLLVM : Pass<"linalg-to-llvm", "mlir::ModuleOp"> {
            "checking for safety">,
     Option<"device_type", "device-type", "std::string",
 	   /*default=*/"\"hexagon\"",
-           "Target device type for backend-specific lowering">,
+           "Target device type (only hexagon is supported) for backend-specific lowering">,
     Option<"enableVectorization", "enable-vectorization", "bool",
           /*default=*/"true",
           "Enable vectorization for HVX">,
+    Option<"disableI1Vectorization", "disable-i1-vectorization", "bool",
+          /*default=*/"false",
+          "Skip vectorization of linalg ops with i1 tensor operands or "
+          "results (avoids <N x i1> vector stores that have no ISel pattern "
+          "on Hexagon)">,
+    Option<"enableFlattenInnerLoops", "enable-flatten-inner-loops", "bool",
+          /*default=*/"true",
+          "Combine contiguous inner dimensions to fill HVX vectors">,
     Option<"enablePackedGenericVectorization", "enable-packed-generic-vectorization", "bool",
           /*default=*/"false",
           "Enable vectorization of generic ops in packed layouts">,
@@ -225,8 +267,11 @@ def LinalgToLLVM : Pass<"linalg-to-llvm", "mlir::ModuleOp"> {
           /*default=*/"false",
           "Replace math.exp / math.exp2 with vectorizable polynomial+IEEE-bit approx">,
     Option<"fastExpApproxDegree", "fast-exp-approx-degree", "unsigned",
-          /*default=*/"3",
-          "Polynomial degree for the 2^f minimax approx in FastExpApproxPass (1..10)">,
+           /*default=*/"3",
+           "Polynomial degree for the 2^f minimax approx in FastExpApproxPass (1..10)">,
+    Option<"fastExpApproxMethod", "fast-exp-approx-method", "std::string",
+           /*default=*/"\"polynomial\"",
+           "'polynomial' (default) or faster 'schraudolph' for x <= 0.">,
     Option<"forceHVXCroutonization", "force-hvx-croutonization", "bool",
           /*default=*/"false",
           "Force HVX croutonization pass">,
@@ -236,6 +281,21 @@ def LinalgToLLVM : Pass<"linalg-to-llvm", "mlir::ModuleOp"> {
     Option<"enableVectorAccumulatorForReduction", "enable-vector-accumulator-for-reduction", "bool",
           /*default=*/"false",
           "Enable vector accumulator optimization for reductions">,
+    Option<"enableNSPSharding", "enable-nsp-sharding", "bool",
+           /*default=*/"false",
+           "Enable NSP sharding (planner + propagation + spmdize).">,
+    Option<"nspCount", "nsp-count", "int",
+           /*default=*/"64",
+           "Number of NSP participants to shard across.">,
+    Option<"nspCores", "nsp-cores", "int",
+           /*default=*/"0",
+           "Number of NSP cores to shard across.">,
+    Option<"nspThreads", "nsp-threads", "int",
+           /*default=*/"0",
+           "Number of NSP threads per core to shard across.">,
+    Option<"shardingAllowCollectives", "allow-collectives", "bool",
+           /*default=*/"false",
+           "Allow collectives during NSP sharding (otherwise restrict to distributed loops only).">,
     Option<"enableFastInverse", "enable-fast-inverse", "bool",
            /*default=*/"true",
            "Run FastInversePass (div → Quake_rsqrt multiply). "
@@ -244,7 +304,11 @@ def LinalgToLLVM : Pass<"linalg-to-llvm", "mlir::ModuleOp"> {
            /*default=*/"false",
            "Outline every linalg.generic into its own noinline func.func to "
            "reduce llvm->obj and obj->so compile time.">,
-    // dealloc-after-last-use and the standard buffer-deallocationpipeline
+    Option<"maxScalarizeI1VectorSize",
+           "max-scalarize-i1-vector-size", "int64_t",
+           /*default=*/"128",
+           "Maximum vector size to scalarize for byte-backed i1 transfers.">,
+    // dealloc-after-last-use and the standard buffer-deallocation pipeline
     // (buildBufferDeallocationPipeline) are mutually exclusive: when
     // dealloc-after-last-use is true the standard pipeline is skipped entirely,
     // and when it is false HexagonDeallocAfterLastUse is not run.
@@ -262,7 +326,22 @@ def LinalgToLLVM : Pass<"linalg-to-llvm", "mlir::ModuleOp"> {
            "Byte threshold at or above which HexagonDeallocAfterLastUse tracks "
            "and deallocates a memref.alloc (0 = disabled). Only meaningful when "
            "dealloc-after-last-use is true. Independent of va-chunk-bytes (the "
-           "VA tile size).">
+           "VA tile size).">,
+    Option<"injectProgressPrints", "inject-progress-prints", "bool",
+           /*default=*/"false",
+           "Debug: inject printf progress/kernel-time prints at the entry "
+           "function and outlined functions.">,
+    Option<"printArgPointers", "print-arg-pointers", "bool",
+           /*default=*/"false",
+           "Debug: print the allocated pointer of each memref arg at entry of "
+           "outlined functions via printf.">,
+    Option<"injectMemrefPrint", "inject-memref-print", "bool",
+           /*default=*/"false",
+           "Debug: inject runtime calls printing memref values at function "
+           "entry (static-shaped memrefs only).">,
+    Option<"memrefPrintNumValues", "memref-print-num-values", "int64_t",
+           /*default=*/"5",
+           "Number of first/last values printed per memref.">
    ];
 }
 
@@ -361,7 +440,11 @@ def HexagonFusion :
            "Allow recomputing values when fusing linalg generic ops">,
     Option<"fusionDoMultiUse", "fdmu", "bool",
            /*default=*/"true",
-           "Do multi-use fusion">
+           "Do multi-use fusion">,
+    Option<"fusionElementwiseOnly", "feo", "bool",
+           /*default=*/"false",
+           "Only fuse into elementwise (all-parallel) consumers; skip fusion "
+           "when the consumer has any reduction iterator type">
    ];
   let constructor =
        "hexagon::createHexagonFusionPass()";
@@ -400,6 +483,13 @@ def HexagonSlicing :
   let constructor = "hexagon::createHexagonSlicingPass()";
 }
 
+def HexagonFlattenInnerLoops :
+    Pass<"hexagon-flatten-inner-loops", "func::FuncOp"> {
+  let summary = "Combine contiguous inner dimensions to fill vectors when the "
+                "innermost loop is too short";
+  let constructor = "hexagon::createHexagonFlattenInnerLoopsPass()";
+}
+
 def HexagonTiling :
     Pass<"hexagon-tiling", "mlir::ModuleOp"> {
   let summary = "Pass to tile tensor linalg ops. Presently, "
@@ -436,7 +526,7 @@ def LowerPack : Pass<"lower-pack", "func::FuncOp"> {
 }
 
 def LowerConstantsSeparately : Pass<"lower-constants-separately", "mlir::ModuleOp"> {
-  let summary = "Lowers constants separately from the code, possibly in multiple modules if above a certain threshold";
+  let summary = "Lowers constants separately from the code, possibly in multiple modules if above a certain threshold"; 
   let constructor = "hexagon::createLowerConstantsSeparatelyPass()";
 }
 
@@ -576,5 +666,31 @@ def LowerComposite :
   let constructor = "hexagon::createLowerCompositePass()";
 }
 
+def VTCMTilingComposite :
+    InterfacePass<"vtcm-tiling-composite", "mlir::FunctionOpInterface"> {
+  let summary = "Tile composite ops and promote operands to VTCM";
+  let description = [{
+    Tiles composite dialect ops (softmax, rms_norm, layer_norm) along their
+    parallel dimensions using TilingInterface and promotes the tiled slices
+    to VTCM via bufferization.alloc_tensor with memory_space = 1.
+
+    Small tensors that fit entirely in the VTCM budget are promoted without
+    tiling.  Larger tensors are tiled into scf.for loops sized to fit the
+    budget, then each slice is copied to VTCM before the composite compute.
+
+    The generated tiling loop is annotated with `tiled_generic` and
+    `all_parallel` so that the downstream double-buffering passes (S1/S2)
+    can recognise and rewrite it.
+
+    Must run before bufferization (at tensor level), after VTCMTilingPass.
+  }];
+  let options = [
+    Option<"vtcmBudget", "vtcm-budget", "int64_t",
+           /*default=*/"0",
+           "per-instance VTCM budget in bytes for tile size computation. "
+           "0 = use default (vtcmSizeInBytes = 2 MB).">
+  ];
+  let constructor = "hexagon::createVTCMTilingCompositePass()";
+}
 
 #endif

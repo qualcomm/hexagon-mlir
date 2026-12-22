@@ -1,12 +1,3 @@
-//===- double-buffering-s1-vtcm-writeonly-output.mlir ---------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt --pass-pipeline='builtin.module( \
 // RUN:   func.func(vtcm-tiling{tile-size-override=131072 vtcm-budget=524288}), \
 // RUN:   canonicalize,cse, \

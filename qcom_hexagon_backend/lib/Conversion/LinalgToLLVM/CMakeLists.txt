@@ -1,9 +1,3 @@
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-
 add_mlir_conversion_library(LinalgToLLVM
   Common.cpp
   ExtendPackUnpackFrontier.cpp
@@ -20,6 +14,7 @@ add_mlir_conversion_library(LinalgToLLVM
   SplitReduceGenericPass.cpp
   EraseVectorToTensorWritebackPass.cpp
   SlicingPass.cpp
+  FlattenInnerLoopsPass.cpp
   TilingPass.cpp
   VectorizationPass.cpp
   RewriteUBPoisonToZeroPass.cpp
@@ -37,6 +32,7 @@ add_mlir_conversion_library(LinalgToLLVM
   PromoteTiledSCFLoopToVTCMPass.cpp
   LinalgToCompositePass.cpp
   LowerCompositePass.cpp
+  VTCMTilingCompositePass.cpp
   ThreadDistribution.cpp
 
   DEPENDS

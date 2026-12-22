@@ -47,11 +47,16 @@ std::unique_ptr<llvm::Module> translateHexagonMlirLlvmToLLVMIR(
     LLVMOptimizationLevel optLevel);
 
 // Overload for dumping object file from llvm::Module&
-std::vector<char> llvm_module_to_obj_string(llvm::Module &llvmModule);
+// If emitBitcode is set, the returned bytes are LLVM bitcode rather than a
+// native object file (mirrors clang's `-flto` object output), for consumption
+// by an LTO-aware linker.
+std::vector<char> llvm_module_to_obj_string(llvm::Module &llvmModule,
+                                            bool emitBitcode = false);
 
 // Generate object file from mlir-llvm module.
 std::vector<char>
-llvm_module_to_obj_string(std::unique_ptr<llvm::Module> &llvmModule);
+llvm_module_to_obj_string(std::unique_ptr<llvm::Module> &llvmModule,
+                          bool emitBitcode = false);
 
 // Dump Hexagon assembly to file.
 void dumpHexagonAssembly(llvm::Module &module, unsigned moduleId,

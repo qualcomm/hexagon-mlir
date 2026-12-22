@@ -11,10 +11,14 @@
 #define TENSOR_H
 
 #include "common.h"
+#include "file_io.h"
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
 #define FARF_ALWAYS 1
 #include "HAP_compute_res.h"
 #include "HAP_farf.h"
@@ -79,6 +83,93 @@ template <typename T, int N> class Tensor {
   bool needsAlloc;
   unsigned alignment;
   uint32_t contextID;
+
+  int describeFileLayout(uint64_t &elements, bool &dense) {
+    // Rank comes from N; validate dimensions and strides once.
+    bool empty = false;
+    if constexpr (N > 0)
+      for (int dimension = 0; dimension < N; ++dimension) {
+        if (memRefDesc.sizes[dimension] < 0 ||
+            memRefDesc.strides[dimension] < 0)
+          return dsp_io::fail(EINVAL);
+        empty |= memRefDesc.sizes[dimension] == 0;
+      }
+
+    // The product of dimensions to the right is the expected dense stride.
+    elements = empty ? 0 : 1;
+    dense = true;
+    if constexpr (N > 0)
+      for (int dimension = N - 1; !empty && dimension >= 0; --dimension) {
+        uint64_t extent = static_cast<uint64_t>(memRefDesc.sizes[dimension]);
+        // A size-one dimension does not constrain its stride.
+        if (extent > 1 &&
+            static_cast<uint64_t>(memRefDesc.strides[dimension]) != elements) {
+          dense = false;
+          break;
+        }
+        if (extent > SIZE_MAX / elements)
+          return dsp_io::fail(EOVERFLOW);
+        elements *= extent;
+      }
+
+    if (!dense) {
+      // Preserve selected legacy byte layouts; headers do not encode strides.
+      elements = 1;
+      if constexpr (N > 0)
+        for (int dimension = 0; dimension < N; ++dimension) {
+          uint64_t extent = static_cast<uint64_t>(memRefDesc.sizes[dimension]);
+          uint64_t stride =
+              static_cast<uint64_t>(memRefDesc.strides[dimension]);
+          if (stride && extent > static_cast<uint64_t>(INT64_MAX) / stride)
+            return dsp_io::fail(EOVERFLOW);
+          elements = std::max(elements, extent * stride);
+        }
+    }
+    return 0;
+  }
+
+  bool fileSpan(void **data, size_t *bytes) {
+    auto fail_span = [](int error) {
+      errno = error;
+      return false;
+    };
+    if (memRefDesc.offset < 0)
+      return fail_span(EINVAL);
+    uint64_t elements;
+    bool dense;
+    if (describeFileLayout(elements, dense) != 0)
+      return false;
+    // Convert element counts/offsets to bytes, then check the address span.
+    if (elements > SIZE_MAX / sizeof(T))
+      return fail_span(EOVERFLOW);
+
+    size_t displacement = 0;
+    // Legacy backing-storage files begin at aligned, without the view offset.
+    if (dense) {
+      if (static_cast<uint64_t>(memRefDesc.offset) > SIZE_MAX / sizeof(T))
+        return fail_span(EOVERFLOW);
+      displacement = static_cast<size_t>(memRefDesc.offset) * sizeof(T);
+    }
+    *bytes = static_cast<size_t>(elements) * sizeof(T);
+    *data = nullptr;
+    if (!*bytes)
+      return true;
+    if (!memRefDesc.aligned)
+      return fail_span(EINVAL);
+    uintptr_t base = reinterpret_cast<uintptr_t>(memRefDesc.aligned);
+    if (displacement > UINTPTR_MAX - base ||
+        *bytes > UINTPTR_MAX - base - displacement)
+      return fail_span(EOVERFLOW);
+    *data = reinterpret_cast<void *>(base + displacement);
+    return true;
+  }
+
+  bool loadFile(const std::string &path, size_t chunk_limit) {
+    void *data;
+    size_t bytes;
+    return fileSpan(&data, &bytes) &&
+           dsp_io::read_file_exact(path.c_str(), data, bytes, chunk_limit) == 0;
+  }
 
   T *alignBuffer(T *buffer, size_t alignment) {
     uintptr_t ptr = (uintptr_t)buffer;
@@ -192,18 +283,26 @@ public:
 
   // Constructor for N == 0
   template <int M = N, std::enable_if_t<M == 0, int> = 0>
-  Tensor() : needsAlloc(true), mem(MemType::HEAP), alignment(sizeof(T)) {
+  Tensor() : mem(MemType::HEAP), needsAlloc(true), alignment(sizeof(T)) {
     std::pair<T *, T *> buf_pair = allocateBuffer(1, mem, alignment);
     setupDesc(buf_pair.first, buf_pair.second, 0);
   }
 
   MemRefDescriptor<T, N> *toMemRefDesc() { return &memRefDesc; }
 
+  // Legacy backing-storage extent, not the logical element count.
   int64_t getElementsCount() {
     int64_t size = 1;
     if constexpr (N > 0)
-      for (int i = 0; i < N; i++)
+      for (int i = 0; i < N; i++) {
+        if (memRefDesc.sizes[i] < 0 || memRefDesc.strides[i] < 0 ||
+            (memRefDesc.strides[i] &&
+             memRefDesc.sizes[i] > INT64_MAX / memRefDesc.strides[i]))
+          throw std::runtime_error("Invalid or overflowing tensor extent.");
         size = std::max(size, memRefDesc.sizes[i] * memRefDesc.strides[i]);
+      }
+    if (static_cast<uint64_t>(size) > SIZE_MAX / sizeof(T))
+      throw std::runtime_error("Tensor byte count overflows.");
     return size;
   }
 
@@ -222,52 +321,11 @@ public:
   }
 
   // Load tensor from file
-  void load_from_file(std::string path) {
-    FILE *fp = fopen(path.c_str(), "rb");
-    int64_t elems = getElementsCount();
-    const size_t elems_read = fread(memRefDesc.aligned, sizeof(T), elems, fp);
-    if (elems_read != elems) {
-      // error handling
-      if (feof(fp))
-        FARF(ALWAYS,
-             "[tensor.h] Error reading file %s: unexpected end of file\n",
-             path.c_str());
-      else if (ferror(fp))
-        FARF(ALWAYS, "[tensor.h] Could not read %d elems from file %s", elems,
-             path.c_str());
-    }
-    fclose(fp);
-  }
+  bool load_from_file(std::string path) { return loadFile(path, 64u << 20); }
 
   // Read in bounded chunks to avoid oversized FastRPC transfers.
-  void load_from_file_chunked(std::string path) {
-    FILE *fp = fopen(path.c_str(), "rb");
-    if (!fp) {
-      FARF(ALWAYS, "[tensor.h] fopen(%s) failed", path.c_str());
-      throw std::runtime_error("Failed to open file.");
-    }
-    int64_t elems = getElementsCount();
-    // Keep each read below the RPC timeout and registration limits.
-    static const int64_t CHUNK_ELEMS =
-        (16LL * 1024 * 1024) / static_cast<int64_t>(sizeof(T));
-    T *ptr = memRefDesc.aligned;
-    int64_t remaining = elems;
-    while (remaining > 0) {
-      int64_t chunk = (remaining < CHUNK_ELEMS) ? remaining : CHUNK_ELEMS;
-      size_t n = fread(ptr, sizeof(T), static_cast<size_t>(chunk), fp);
-      if (static_cast<int64_t>(n) != chunk) {
-        if (feof(fp))
-          FARF(ALWAYS, "[tensor.h] fread %s: unexpected EOF after %lld elems",
-               path.c_str(), (long long)(elems - remaining + n));
-        else
-          FARF(ALWAYS, "[tensor.h] fread %s: error after %lld elems",
-               path.c_str(), (long long)(elems - remaining + n));
-        throw std::runtime_error("Error in reading file.");
-      }
-      ptr += chunk;
-      remaining -= chunk;
-    }
-    fclose(fp);
+  bool load_from_file_chunked(std::string path) {
+    return loadFile(path, 16u << 20);
   }
 
   // Dump tensor to a file
@@ -276,25 +334,12 @@ public:
   //   8 bytes for tensor rank +
   //   if (N > 0) 8 * tensor_rank bytes for tensor shape +
   //   tensor_size * size(tensor_data_type) bytes for tensor data
-  void dump_to_file(std::string path) {
-    FILE *fp = fopen(path.c_str(), "wb");
-    int32_t dtype = get_dtype<T>();
-    int64_t elems = getElementsCount();
-    int64_t *tensor_shape = memRefDesc.sizes;
-    int64_t tensor_rank = N;
-
-    fwrite(&dtype, sizeof(int32_t), 1, fp);
-    fwrite(&tensor_rank, sizeof(int64_t), 1, fp);
-    if constexpr (N > 0)
-      fwrite(tensor_shape, sizeof(int64_t), tensor_rank, fp);
-    const size_t elems_written =
-        fwrite(memRefDesc.aligned, sizeof(T), elems, fp);
-    if (elems_written != elems) {
-      if (ferror(fp))
-        FARF(ALWAYS, "[tensor.h] Could not write %d elems to file %s", elems,
-             path.c_str());
-    }
-    fclose(fp);
+  bool dump_to_file(std::string path) {
+    void *data;
+    size_t bytes;
+    return fileSpan(&data, &bytes) &&
+           dsp_io::write_tensor_file(path.c_str(), data, bytes, get_dtype<T>(),
+                                     N, get_shape()) == 0;
   }
 };
 

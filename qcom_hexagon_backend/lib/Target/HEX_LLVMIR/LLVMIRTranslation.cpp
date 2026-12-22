@@ -22,6 +22,7 @@
 #include "mlir/ExecutionEngine/ExecutionEngine.h"
 #include "mlir/ExecutionEngine/OptUtils.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 #include "llvm/InitializePasses.h"
@@ -107,9 +108,26 @@ static bool moduleHasLongCalls(const llvm::Module &m) {
   return false;
 }
 
+// Module flag recording the backend opt level ("hexagonOptLevel" arch kwarg)
+// so that callers of create_target_machine that don't hold arch_kwargs can
+// recover it from the module.
+static constexpr llvm::StringLiteral kHexagonOptLevelFlag = "hexagon.opt_level";
+
+// 0 selects CodeGenOptLevel::None; anything else (including an absent flag)
+// selects Aggressive.
+static llvm::CodeGenOptLevel moduleCodeGenOptLevel(const llvm::Module &m) {
+  if (auto *md = llvm::dyn_cast_or_null<llvm::MDString>(
+          m.getModuleFlag(kHexagonOptLevelFlag)))
+    if (md->getString() == "0")
+      return llvm::CodeGenOptLevel::None;
+  return llvm::CodeGenOptLevel::Aggressive;
+}
+
 static std::unique_ptr<llvm::TargetMachine>
 create_target_machine(const llvm::Triple &target_triple,
-                      bool outlineLinalgGeneric = false) {
+                      bool outlineLinalgGeneric = false,
+                      llvm::CodeGenOptLevel codegen_optlevel =
+                          llvm::CodeGenOptLevel::Aggressive) {
 
   // Hexagon target instance is needed to give a broader description of the
   // target platform
@@ -137,8 +155,6 @@ create_target_machine(const llvm::Triple &target_triple,
   }
   const llvm::Reloc::Model &reloc_model = llvm::Reloc::PIC_;
   const llvm::CodeModel::Model &code_model = llvm::CodeModel::Small;
-  const llvm::CodeGenOptLevel &codegen_optlevel =
-      llvm::CodeGenOptLevel::Aggressive;
 
   llvm::TargetMachine *targetMachine = target_instance->createTargetMachine(
       target_triple, "", "", target_options, reloc_model, code_model,
@@ -167,8 +183,8 @@ void dumpHexagonAssembly(llvm::Module &module, unsigned moduleId,
   llvm::sys::fs::remove(asmFileName);
 
   auto targetTriple = module.getTargetTriple();
-  std::unique_ptr<llvm::TargetMachine> targetMachine =
-      create_target_machine(targetTriple, moduleHasLongCalls(module));
+  std::unique_ptr<llvm::TargetMachine> targetMachine = create_target_machine(
+      targetTriple, moduleHasLongCalls(module), moduleCodeGenOptLevel(module));
 
   auto emitFile = [&](llvm::CodeGenFileType fileType,
                       const std::string &filename, const char *label) {
@@ -307,6 +323,11 @@ static std::unique_ptr<llvm::Module> translateLLVMToLLVMIR(
   }
   llvmModule->setTargetTriple(llvm::Triple(arch_kwargs.at("arch_triple")));
   llvmModule->setDataLayout(arch_kwargs.at("data_layout"));
+  auto optLevelIt = arch_kwargs.find("hexagonOptLevel");
+  if (optLevelIt != arch_kwargs.end())
+    llvmModule->addModuleFlag(
+        llvm::Module::Override, kHexagonOptLevelFlag,
+        llvm::MDString::get(*llvmContext, optLevelIt->second));
   std::string archFeatures = arch_kwargs.at("arch_features");
   auto outlineIt = arch_kwargs.find("outlineLinalgGeneric");
   bool outlineLinalgGeneric =
@@ -348,9 +369,10 @@ std::unique_ptr<llvm::Module> translateHexagonMlirLlvmToLLVMIR(
   return llvmIR;
 }
 
-inline std::vector<char> llvm_module_to_obj_string(llvm::Module &llvmModule) {
+inline std::vector<char> llvm_module_to_obj_string(llvm::Module &llvmModule,
+                                                   bool emitBitcode) {
   auto dummy = std::unique_ptr<llvm::Module>(&llvmModule);
-  auto result = llvm_module_to_obj_string(dummy);
+  auto result = llvm_module_to_obj_string(dummy, emitBitcode);
   dummy.release();
   return result;
 }
@@ -405,36 +427,44 @@ static void setupCodegenDumpOptions() {
   llvm::cl::ParseCommandLineOptions(args.size(), args.data());
 }
 
-/// Generate object file from mlir-llvm module.
+/// Generate object file from mlir-llvm module. If emitBitcode is set, writes
+/// LLVM bitcode instead of a native object (mirrors clang's `-flto` object
+/// output), skipping target codegen entirely so an LTO-aware linker performs
+/// it later.
 std::vector<char>
-llvm_module_to_obj_string(std::unique_ptr<llvm::Module> &llvmModule) {
+llvm_module_to_obj_string(std::unique_ptr<llvm::Module> &llvmModule,
+                          bool emitBitcode) {
 
   llvm::SmallVector<char, 0> binaryData; // Will grow dyamically as needed.
   // Create a raw_svector_ostream that uses the SmallVector as
   // its buffer for binary data.
   llvm::raw_svector_ostream stream(binaryData);
 
-  initializeHexagonTarget();
+  if (emitBitcode) {
+    llvm::WriteBitcodeToFile(*llvmModule, stream);
+  } else {
+    initializeHexagonTarget();
 
-  auto target_triple = llvmModule->getTargetTriple();
+    auto target_triple = llvmModule->getTargetTriple();
+    std::unique_ptr<llvm::TargetMachine> targetMachine =
+        create_target_machine(target_triple, moduleHasLongCalls(*llvmModule),
+                              moduleCodeGenOptLevel(*llvmModule));
 
-  std::unique_ptr<llvm::TargetMachine> targetMachine =
-      create_target_machine(target_triple, moduleHasLongCalls(*llvmModule));
+    // Set options for debugging
+    setupCodegenDumpOptions();
 
-  // Set options for debugging
-  setupCodegenDumpOptions();
+    llvm::legacy::PassManager codegenPasses;
+    llvmModule->setDataLayout(targetMachine->createDataLayout());
 
-  llvm::legacy::PassManager codegenPasses;
-  llvmModule->setDataLayout(targetMachine->createDataLayout());
+    // 'addPassesToEmitFile' adds the necessary passes to the pass manager
+    // to transform the LLVM IR into the specified file type.
+    // If successful, the output will be written to the raw_svector_ostream.
+    if (targetMachine->addPassesToEmitFile(codegenPasses, stream, nullptr,
+                                           llvm::CodeGenFileType::ObjectFile))
+      llvm::errs() << "Error while emitting target code. \n";
 
-  // 'addPassesToEmitFile' adds the necessary passes to the pass manager
-  // to transform the LLVM IR into the specified file type.
-  // If successful, the output will be written to the raw_svector_ostream.
-  if (targetMachine->addPassesToEmitFile(codegenPasses, stream, nullptr,
-                                         llvm::CodeGenFileType::ObjectFile))
-    llvm::errs() << "Error while emitting target code. \n";
-
-  codegenPasses.run(*llvmModule);
+    codegenPasses.run(*llvmModule);
+  }
 
   // Once the pass runs and the value is populated in the SmallVector,
   // the data is dumped to obj_bc (vector<char>).

@@ -21,15 +21,21 @@ std::string getHmxAccClearF16FnName();
 std::string getHmxAccReadF16FnName();
 std::string getHmxCopySubmatrixToF16FnName();
 std::string getHmxRmToAhF16FnName();
+std::string getPackActivationKF16FnName();
 std::string getHmxRmToWhF16FnName();
 std::string getHmxMmF16FnName();
 std::string getHmxAhToRmF16FnName();
 std::string getHmxCopyF16ToF32SubmatrixFnName();
+std::string getCopyF16TileFnName();
+std::string getUnpackAccumulatorF16ToF32FnName();
 
 // HMX quantized data-movement micro ops.
 std::string getHmxCopySubmatrixTo8bActivationFnName();
+std::string getPackActivationKU8FnName();
 std::string getHmxRmToWhI8FnName();
+std::string getPackWeightKNI8FnName();
 std::string getHmxCopy32bToSubmatrixFnName();
+std::string getUnpackAccumulatorNI32FnName();
 
 // HMX micro daemon queue API (bin/runtime/HMXMicroDaemon)
 std::string getHmxMicroDispatchFnName();

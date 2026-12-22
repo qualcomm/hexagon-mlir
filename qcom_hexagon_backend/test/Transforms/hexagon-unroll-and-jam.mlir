@@ -1,12 +1,3 @@
-//===- hexagon-unroll-and-jam.mlir ----------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -hexagon-unroll-and-jam='unroll-jam-factor=2' -split-input-file | FileCheck %s
 // RUN: linalg-hexagon-opt %s -hexagon-unroll-and-jam='unroll-jam-factor=2 max-reduction-row-length=128' -split-input-file | FileCheck %s --check-prefix=CAP128
 

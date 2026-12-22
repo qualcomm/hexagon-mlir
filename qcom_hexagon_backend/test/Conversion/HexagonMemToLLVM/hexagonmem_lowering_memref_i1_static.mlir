@@ -1,12 +1,3 @@
-//===- hexagonmem_lowering_memref_i1_static.mlir --------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -hexagonmem-to-llvm | FileCheck %s
 
 // Regression: for static memref<1x8xi1>, copy size must be 8 bytes (i1 has

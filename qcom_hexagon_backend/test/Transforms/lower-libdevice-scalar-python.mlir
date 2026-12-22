@@ -1,12 +1,3 @@
-//===- lower-libdevice-scalar-python.mlir ---------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: TORCH_DEVICE_BACKEND_AUTOLOAD=0 %PYTHON %S/lower-libdevice-scalar-python.py | FileCheck %s
 
 // FileCheck directives for lower-libdevice-scalar-python.py.

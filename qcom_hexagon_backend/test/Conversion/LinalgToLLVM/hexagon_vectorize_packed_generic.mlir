@@ -1,12 +1,3 @@
-//===- hexagon_vectorize_packed_generic.mlir ------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt --hexagon-vectorize-packed-generic %s | FileCheck %s --check-prefixes=CHECK,COMMON,SPLIT,NOEAGER
 // RUN: linalg-hexagon-opt --hexagon-vectorize-packed-generic="enable-packed-generic-loop-splitting=false" %s | FileCheck %s --check-prefixes=NOSPLIT,COMMON,NOEAGER
 // RUN: linalg-hexagon-opt --hexagon-vectorize-packed-generic="enable-packed-generic-eager-vectorization=true" %s | FileCheck %s --check-prefixes=EAGER,COMMON,SPLIT

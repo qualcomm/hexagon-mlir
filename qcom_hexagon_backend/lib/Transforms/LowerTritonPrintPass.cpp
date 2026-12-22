@@ -8,9 +8,7 @@
 //===----------------------------------------------------------------------===//
 //
 // Lowers triton::PrintOp (tl.device_print) to calls into the hexagon runtime
-// print shims (hexagon_print_scalar_* / hexagon_print_tensor_*). The emitted
-// symbol carries a _dsp suffix. The hex and isSigned print attributes are
-// forwarded to the shim.
+// print shims (hexagon_print_scalar_* / hexagon_print_tensor_*).
 //
 //===----------------------------------------------------------------------===//
 
@@ -217,9 +215,8 @@ struct LowerTritonPrintPass
 
   void runOnOperation() override {
     MLIRContext *context = &getContext();
-    std::string suffix = "_dsp";
     RewritePatternSet patterns(context);
-    patterns.add<LowerTritonPrintPattern>(context, suffix);
+    patterns.add<LowerTritonPrintPattern>(context, "_dsp");
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns))))
       signalPassFailure();
   }

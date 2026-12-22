@@ -35,6 +35,7 @@
 #include "hexagon/Dialect/HexKL/Transforms/BufferizableOpInterfaceImpl.h"
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "hexagon/Dialect/HexagonTPtr/IR/HexagonTPtrDialect.h"
+#include "hexagon/Dialect/NSP/IR/NSPDialect.h"
 #include "hexagon/Dialect/TTX/IR/TTXDialect.h"
 #include "hexagon/Dialect/TmTensor/IR/TmTensorDialect.h"
 #include "hexagon/Transforms/Passes.h"
@@ -44,6 +45,7 @@
 #include "mlir/Tools/mlir-opt/MlirOptMain.h"
 
 #include "hexagon/Conversion/ShardToLLVM/Passes.h"
+#include "hexagon/NSP/NSPPasses.h"
 
 int main(int argc, char **argv) {
   mlir::DialectRegistry registry;
@@ -53,6 +55,7 @@ int main(int argc, char **argv) {
 
   registry.insert<mlir::composite::CompositeDialect>();
   registry.insert<mlir::crouton::CroutonDialect>();
+  registry.insert<mlir::hexagon::nsp::NSPDialect>();
   registry.insert<mlir::ttx::TTXDialect>();
   registry.insert<mlir::tm_tensor::TmTensorDialect>();
   registry.insert<mlir::tptr::HexagonTPtrDialect>();
@@ -79,10 +82,12 @@ int main(int argc, char **argv) {
   mlir::hexagon::registerHexagonDoubleBufferGenericS1Pass();
   mlir::hexagon::registerHexagonDoubleBufferGenericS2Pass();
   mlir::hexagon::registerHexagonSlicingPass();
+  mlir::hexagon::registerHexagonFlattenInnerLoopsPass();
   mlir::hexagon::registerHexagonTilingPass();
   mlir::hexagon::registerLinalgToLLVMPass();
   mlir::hexagon::registerFlattenZeroLoopLinalgPass();
   mlir::hexagon::registerHexagonVectorLoweringPass();
+  mlir::hexagon::registerScalarizeByteBackedI1TransfersPass();
   mlir::hexagon::registerHexagonVectorizationPass();
   mlir::hexagon::registerSpecializeLinalgMatmulPass();
   mlir::hexagon::registerRewriteUBPoisonToZeroPass();
@@ -93,6 +98,10 @@ int main(int argc, char **argv) {
   mlir::hexagon::registerMatmulToConvPass();
   mlir::hexagon::registerRelaxFP32MatmulToFP16Pass();
   mlir::hexagon::registerMatmulToHexKLPass();
+  mlir::hexagon::registerPrepareHexKLPrepackedInputsPass();
+  mlir::registerPass(
+      [] { return mlir::hexagon::createRejectPrepackedWHInputsPass(); });
+  mlir::hexagon::registerPrepareHexKLMatmulPass();
   mlir::hexagon::registerDecomposeHexKLMatmulPass();
   mlir::hexagon::registerDecomposeHexKLMatmulToDaemonPass();
   mlir::hexagon::registerInjectHMXThreadIdArgPass();
@@ -143,7 +152,9 @@ int main(int argc, char **argv) {
   mlir::hexagon::registerPreprocessWeightsForHMXPass();
   mlir::hexagon::registerFoldMulFByZeroPass();
   mlir::hexagon::registerOutlineLinalgGenericPass();
+  mlir::hexagon::registerHexagonSimpleExtendVAPass();
   mlir::hexagon::registerHexagonDeallocAfterLastUsePass();
+  mlir::hexagon::registerDisableI1VectorizationPass();
   mlir::hexagon::registerFoldResourceTransposePass();
   mlir::hexagon::registerFoldPackUnpackConstantsPass();
   mlir::hexagon::registerEliminateRedundantUnpackPackPass();
@@ -158,11 +169,16 @@ int main(int argc, char **argv) {
   mlir::hexagon::registerPromoteTiledSCFLoopToVTCMPass();
   mlir::hexagon::registerLinalgToCompositePass();
   mlir::hexagon::registerLowerCompositePass();
+  mlir::hexagon::registerVTCMTilingCompositePass();
   mlir::hexagon::registerSpecializeTranscendentalsPass();
   mlir::hexagon::registerLLVMAlignmentPropagation();
   mlir::hexagon::registerSetAliasScopes();
   mlir::hexagon::registerFastExpApproxPass();
   mlir::hexagon::registerShardToLLVMPasses();
+  mlir::hexagon::registerNSPDialectExtensions(registry);
+  // Register NSP passes and pipelines
+  mlir::hexagon::registerNSPPasses();
+  mlir::hexagon::registerNSPPipelines();
 
   // Register all external models.
   mlir::composite::registerBufferizableOpInterfaceExternalModels(registry);

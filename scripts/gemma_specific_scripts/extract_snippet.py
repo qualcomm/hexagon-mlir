@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-
-# ===- extract_snippet.py --------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """Extract IR snapshots at key pipeline stages from an MLIR pass dump."""
 
 import argparse
@@ -22,16 +12,16 @@ IR_DUMP_RE = re.compile(r"^// -----// IR Dump ")
 
 # (pass_header_substring, output_filename_stem)
 # "before X" stages capture the pass immediately preceding X in the pipeline:
-#   before_fusion       = after InlinerPass        (runs just before HexagonFusion)
-#   before_vectorization = after DisableI1VectorizationPass (runs just before HexagonVectorization)
+#   before_fusion       = after InlinerPass (runs just before HexagonFusion)
+#   before_vectorization = after LoopInvariantCodeMotionPass (runs just before HexagonVectorization)
 STAGES = [
     ("OneShotBufferizePass", "after_oneshot_bufferize"),
     ("LinalgGeneralize", "after_linalg_generalize"),
     ("FindIdenticalLinalgGenerics", "after_identical_linalg_generics"),
-    ("OutlineLinalgGenericPass", "after_outlining"),
+    ("OutlineLinalgGeneric", "after_outlining"),
     ("InlinerPass", "before_fusion"),
     ("HexagonFusion", "after_fusion"),
-    ("DisableI1VectorizationPass", "before_vectorization"),
+    ("LoopInvariantCodeMotionPass", "before_vectorization"),
     ("HexagonVectorization", "after_vectorization"),
 ]
 
@@ -64,6 +54,7 @@ def main():
         sys.exit(1)
 
     output_dir = Path(args.output_dir) if args.output_dir else input_path.parent
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     open_files = {}  # suffix -> file handle (opened once, appended across occurrences)
     counts = {}  # suffix -> occurrence count
@@ -75,7 +66,7 @@ def main():
             if IR_DUMP_RE.match(line):
                 active_suffix = None
                 for stage_key, suffix in STAGES:
-                    if stage_key in line:
+                    if f"After {stage_key} (" in line:
                         active_suffix = suffix
                         counts[suffix] = counts.get(suffix, 0) + 1
                         if suffix not in open_files:

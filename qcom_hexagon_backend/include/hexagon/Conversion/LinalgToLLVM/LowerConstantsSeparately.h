@@ -74,13 +74,13 @@ struct LowerConstantsSeparatelyPass
 
   // Maximum size above which a module is considered "full" and a new one will
   // be created (can happen several times, leading to several const-only mods)
-  const int maximumBytesPerSharedObject = 5e8; // 500,000,000 bytes = 0.5 GB
+  const int64_t maximumBytesPerSharedObject = 5e8; // 500,000,000 bytes = 0.5 GB
 
   // Utility function to compute the memory footprint (in bytes) of a constant
   // tensor op, which will be used to know when to create a new mlir module.
   // If passed an operation that's not a valid constant tensor (containing
   // int or float values) it returns 0.
-  int estimateConstantTensorMemoryFootprint(mlir::LLVM::GlobalOp op) {
+  int64_t estimateConstantTensorMemoryFootprint(mlir::LLVM::GlobalOp op) {
     // Ensure the global is marked constant
     if (!op.getConstant()) {
       return 0;
@@ -138,7 +138,7 @@ struct LowerConstantsSeparatelyPass
         mlir::ModuleOp::create(mlir::UnknownLoc::get(&newContext));
     // The size of the new module will be the sum of the weights (in bytes) of
     // the constant tensors it contains. It is 0 for now since it's empty.
-    int newModSize = 0;
+    int64_t newModSize = 0;
 
     // Collection to store the keys of the dense resources needed, which we will
     // find as we discover the constants definitions in the original module
@@ -162,7 +162,8 @@ struct LowerConstantsSeparatelyPass
           clonedOp.setLinkageAttr(linkageAttrClonedOp);
 
           // Compute the size (in bytes) needed by the current constant
-          int currentOpSize = estimateConstantTensorMemoryFootprint(globalOp);
+          int64_t currentOpSize =
+              estimateConstantTensorMemoryFootprint(globalOp);
 
           // If the current op can't fit in the current module for constants
           if (newModSize + currentOpSize > maximumBytesPerSharedObject) {

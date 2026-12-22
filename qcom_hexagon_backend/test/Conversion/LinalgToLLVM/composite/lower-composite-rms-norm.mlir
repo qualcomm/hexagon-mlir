@@ -1,12 +1,3 @@
-//===- lower-composite-rms-norm.mlir --------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -pass-pipeline='builtin.module(func.func(lower-composite))' | FileCheck %s
 
 // Test that the lowering pass expands memref-form composite.rms_norm into

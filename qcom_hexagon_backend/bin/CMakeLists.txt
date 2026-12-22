@@ -1,9 +1,3 @@
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-
 add_subdirectory(runtime)
 
 get_property(dialect_libs GLOBAL PROPERTY MLIR_DIALECT_LIBS)
@@ -23,6 +17,8 @@ add_llvm_executable(linalg-hexagon-translate
 llvm_update_compile_flags(linalg-hexagon-translate)
 target_link_libraries(linalg-hexagon-translate PRIVATE
     HexagonMLIRLLVMToLLVMIR
+    HexagonNSPTransforms
+    MLIRNSP
     ${dialect_libs}
     ${conversion_libs}
     # tests
@@ -60,6 +56,8 @@ mlir_check_all_link_libraries(linalg-hexagon-translate)
 add_llvm_executable(linalg-hexagon-opt linalg-hexagon-opt.cpp PARTIAL_SOURCES_INTENDED)
 llvm_update_compile_flags(linalg-hexagon-opt)
 target_link_libraries(linalg-hexagon-opt PRIVATE
+    HexagonNSPTransforms
+    MLIRNSP
     ${dialect_libs}
     ${conversion_libs}
     ${extension_libs}

@@ -24,7 +24,7 @@ from triton.backends.qcom_hexagon_backend.driver import HexagonDriver
 
 triton.runtime.driver.set_active(HexagonDriver())
 
-NUM_COLS = 512
+NUM_COLS = 1024
 NUM_ROWS = 1024
 
 
@@ -91,12 +91,12 @@ def test_block_softmax_composite(dtype):
         NUM_COLS=NUM_COLS,
         BLOCK_SIZE=BLOCK_SIZE,
         enableCompositeOps=True,
-        enableMultiThreading=False,
+        enableMultiThreading=True,
         enableVectorAccumulatorForReduction=True,
-        enableVTCMTiling=False,
-        enableConvertToHexagonmem=False,
-        enableHexagonmemCopyToDMA=False,
-        enableDoubleBuffering=False,
+        enableVTCMTiling=True,
+        enableConvertToHexagonmem=True,
+        enableHexagonmemCopyToDMA=True,
+        enableDoubleBuffering=True,
     )
 
     reference = torch.nn.functional.softmax(x, dim=1, dtype=dtype)

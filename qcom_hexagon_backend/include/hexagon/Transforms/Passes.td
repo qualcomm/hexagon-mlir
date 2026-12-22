@@ -152,12 +152,28 @@ def HexagonLLVMEnableHexagonRoutines :
     Pass<"llvm-intr-to-hexagon-routines", "mlir::ModuleOp"> {
   let summary = "Replace LLVM intrinsics with vectorized Hexagon routines.";
   let constructor = "hexagon::createHexagonLLVMEnableHexagonRoutinesPass()";
+  let options = [
+    Option<"useSchraudolphExp", "use-schraudolph-exp", "bool",
+            /*default=*/"false",
+            "Enable only when it is guaranteed that every exp call in the "
+            "compilation unit receives a non-positive input.">,
+  ];
 }
 
-def HexagonLWPPass : Pass<"hexagon-lwp-instrumentation", "func::FuncOp"> {
+def HexagonLWPPass : Pass<"hexagon-lwp-instrumentation", "ModuleOp"> {
   let summary = "Pass to instrument and profile with hexagon instrinsic";
 
+  let description = [{
+    Runs on the module rather than on each function because the probes share
+    module-level symbols: the "handler_name" global and the
+    llvm.hexagon.instrprof.custom declaration. A nested function pass would
+    create those concurrently from several functions at once.
+  }];
+
   let options = [
+    Option<"lwpRecordMode", "record-mode", "std::string",
+           /*default=*/"\"timestamps\"",
+           "LWP recording mode: timestamps or aggregate">,
     Option<"disableLWPLoop", "loop", "bool",
            /*default=*/"false",
            "Turn on or off loop level instrumentation">,
@@ -259,6 +275,12 @@ def HexagonVectorLowering :
   let constructor = "hexagon::createHexagonVectorLoweringPass()";
 }
 
+def ScalarizeByteBackedI1Transfers :
+    Pass<"hexagon-scalarize-byte-backed-i1-transfers", "mlir::ModuleOp"> {
+  let summary = "Scalarize byte-backed i1 vector transfers.";
+  let constructor = "hexagon::createScalarizeByteBackedI1TransfersPass()";
+}
+
 def LinalgGeneralize :
     InterfacePass<"linalg-generalize", "mlir::FunctionOpInterface"> {
   let summary = "Pass to lower linalg named op to generic.";
@@ -281,14 +303,14 @@ def LowerTritonPrint :
       (`hexagon_print_scalar_*` / `hexagon_print_tensor_*`). Tensor operands are
       bufferized and passed as a raw data pointer plus element count; the shim
       handles element iteration and formatting. The emitted symbol carries a
-      `_dsp` suffix. The `hex` and `isSigned` print attributes are forwarded to
-      the shim.
+      `_dsp` suffix and resolves to the DSP runtime module (FARF).
+      The `hex` and `isSigned` print attributes are forwarded to the shim.
     }];
 	let constructor = "hexagon::createLowerTritonPrintPass()";
     let options = [
       Option<"device_type", "device-type", "std::string",
              /*default=*/"\"hexagon\"",
-             "Target device type for symbol selection (unused, reserved)">
+             "Target device type (only hexagon/dsp is supported) for symbol selection">
     ];
 }
 
@@ -466,6 +488,35 @@ def MatmulToHexKL : InterfacePass<"matmul-to-hexkl", "mlir::FunctionOpInterface"
   ];
 }
 
+def PrepareHexKLPrepackedInputs :
+    Pass<"prepare-hexkl-prepacked-inputs", "mlir::ModuleOp"> {
+  let summary = "Replace eligible entry weight slots with external WH inputs";
+  let description = [{
+    Use immutable weight identities to select single-use rank-2 transposed
+    matmul RHS arguments. FP32 weights become FP16 WH inputs. Signed INT8
+    weights retain their descriptor shape and use byte-preserving views.
+    Supported shared extract readers are rewritten to WH coordinates.
+    Internal call ABIs are not rewritten. Emit a packing plan with ordered
+    bindings. Host packing is separate from compilation.
+  }];
+  let constructor = "hexagon::createPrepareHexKLPrepackedInputsPass()";
+  let dependentDialects = [
+    "arith::ArithDialect", "func::FuncDialect",
+    "linalg::LinalgDialect", "tensor::TensorDialect"
+  ];
+  let options = [
+    Option<"weightBindings", "weight-bindings", "std::string", /*default=*/"\"\"",
+           "Path to immutable hexkl_weight_bindings_v1 JSON">,
+    Option<"planOutput", "plan-output", "std::string", /*default=*/"\"\"",
+           "Output path for the same-slot WH packing plan">
+  ];
+}
+
+def PrepareHexKLMatmul : Pass<"prepare-hexkl-matmul", "mlir::ModuleOp"> {
+  let summary = "Prepare immutable module alias proofs for HexKL decomposition";
+  let constructor = "hexagon::createPrepareHexKLMatmulPass()";
+}
+
 def DecomposeHexKLMatmul :
     InterfacePass<"decompose-hexkl-matmul", "mlir::FunctionOpInterface"> {
   let summary = "Decompose hexkl.matmul into hexkl micro HMX operations";
@@ -480,7 +531,25 @@ def DecomposeHexKLMatmul :
     - Activation and weight tile loading and layout conversion
     - HMX matrix multiplication with accumulation
     - Result readback and format conversion (f16 to f32)
+
+    When activationScaleFile is set, each activation tile is divided by the
+    per-function scale before the HMX computation, and the output tile is
+    multiplied back by the same scale afterward. This keeps f16 HMX accumulators
+    from overflowing for large activation magnitudes.
   }];
+  let options = [
+    Option<"runtimeReuseSchedule", "runtime-reuse-schedule", "std::string",
+           /*default=*/"\"whole-a-single-strip\"",
+           "Runtime WH schedule: legacy, whole-a-single-strip, or "
+           "whole-a-grouped-panels">,
+    Option<"runtimeReuseVtcmBudgetBytes", "runtime-reuse-vtcm-budget-bytes",
+           "int64_t", /*default=*/"8388608",
+           "Positive per-matmul VTCM planning budget in bytes for runtime "
+           "WH reuse; includes its scratch, not other live buffers">,
+    Option<"activationScaleFile", "activation-scale-file", "std::string",
+           /*default=*/"\"\"",
+           "JSON file mapping function names to activation scale factors">
+  ];
   let constructor = "hexagon::createDecomposeHexKLMatmulPass()";
 }
 
@@ -490,25 +559,87 @@ def DecomposeHexKLMatmulToDaemon :
                 "dispatch/wait for the dedicated-HMX-thread model";
   let description = [{
     Like DecomposeHexKLMatmul, but targets the mobile/DSP dedicated-HMX-thread
-    (daemon) model.  Instead of emitting the inline accumulator loop
-    (setup_acc_read / acc_clear / mm / acc_read) that every worker runs itself,
-    this pass keeps only the worker-side layout ops (copy_submatrix, rm_to_ah,
-    rm_to_wh, ah_to_rm, copy_f16_to_f32) and replaces the accumulator work with
-    hexkl.micro_hmx_dispatch (one K-block matmul job) plus a per-output-tile
-    hexkl.micro_hmx_wait_idle.  The accumulator-touching ops run on the daemon
-    thread that owns HMX.
+    (daemon) model. Instead of emitting accumulator operations on workers, the
+    pass submits micro-HMX jobs to the daemon. Static u8i8 matmuls use the
+    configured per-worker VTCM budget to retain full K and as many N-output
+    tiles as fit, then stream K windows when full K does not fit. The existing
+    micro-job ABI is retained; f16 and dynamic-shape matmuls use the legacy ring
+    lowering.
 
-    Requires the enclosing func.func to carry hmx.thread_id_arg,
-    hexkl_hmx.vtcm_base_arg and hmx.queue_arg (run InjectHMXThreadIdArgPass,
-    InjectHMXVtcmBaseArgPass and InjectHMXQueueArgPass first).  The VTCM base is
+    Requires the enclosing func.func to carry hexkl_hmx.thread_id_arg,
+    hexkl_hmx.vtcm_base_arg and hexkl_hmx.queue_arg function attributes.  The
+    VTCM base is
     the un-sliced global base; this pass derives each worker's slice as
     `threadId * vtcmPerInstanceBytes` and globalizes every tile offset.
 
-    Weight tiles use per-K-tile buffers so back-to-back dispatches in a single
-    output tile's K-loop do not race on a shared weight buffer while the daemon
-    is still reading an earlier job.
+    Full-weight-resident u8i8 modes prepare each N-output group's K-by-N weights
+    once before M tiling, then reuse those weights across M stripes. K-window
+    mode stages one K window at a time and preserves accumulator ownership
+    across all windows for each N32 tile.
   }];
+  let options = [
+    Option<"vtcmBudgetBytes", "hmx-vtcm-budget-bytes", "int64_t",
+           /*default=*/"524288",
+           "Per-worker HMX VTCM budget in bytes; must be positive and aligned">,
+    Option<"hmxN32GroupLimit", "hmx-n32-group-limit", "int64_t",
+           /*default=*/"0",
+           "Maximum N32 tiles per output group; zero selects the largest fit">,
+  ];
   let constructor = "hexagon::createDecomposeHexKLMatmulToDaemonPass()";
+}
+
+def InjectHMXThreadIdArg : Pass<"inject-hmx-thread-id-arg", "func::FuncOp"> {
+  let summary = "Inject a trailing i32 thread-ID argument into every func.func";
+  let description = [{
+    Adds a trailing i32 thread-ID function argument (annotated with the
+    hexkl_hmx.thread_id_arg function attribute) to every func.func.  This
+    argument is subsequently read by DecomposeHexKLMatmulToDaemonPass to route
+    per-thread HMX operations.
+
+    The pass is idempotent: re-running on an already-annotated function is a
+    no-op.
+
+    Must run before DecomposeHexKLMatmulToDaemonPass.
+  }];
+  let constructor = "mlir::hexagon::createInjectHMXThreadIdArgPass()";
+}
+
+def InjectHMXQueueArg : Pass<"inject-hmx-queue-arg", "func::FuncOp"> {
+  let summary = "Inject a trailing !llvm.ptr HMX-queue argument into every func.func";
+  let description = [{
+    Adds a trailing !llvm.ptr argument (annotated with the hexkl_hmx.queue_arg
+    function attribute) to every func.func.  In the HMX micro-daemon model the
+    wrapper allocates one HMXQueue per kernel invocation and forwards the
+    pointer through this argument; DecomposeHexKLMatmulToDaemonPass uses it to
+    emit dispatch/wait calls.
+
+    The pass is idempotent: re-running on an already-annotated function is a
+    no-op.
+
+    Pass-order convention: runs AFTER InjectHMXThreadIdArg, so the resulting
+    layout is `(..., %tid: i32, %queue: !llvm.ptr)`.
+  }];
+  let constructor = "mlir::hexagon::createInjectHMXQueueArgPass()";
+}
+
+def InjectHMXVtcmBaseArg : Pass<"inject-hmx-vtcm-base-arg", "func::FuncOp"> {
+  let summary = "Inject a trailing memref<?xi8, 1> VTCM-base argument into "
+                "every func.func";
+  let description = [{
+    Adds a trailing memref<?xi8, 1> argument (annotated with the
+    hexkl_hmx.vtcm_base_arg function attribute) to every func.func.  In the HMX
+    micro-daemon model the wrapper acquires one shared VTCM region and forwards
+    its un-sliced base through this argument; DecomposeHexKLMatmulToDaemonPass
+    derives each worker's slice from it as `threadId * vtcmPerInstanceBytes`.
+
+    The pass is idempotent: re-running on an already-annotated function is a
+    no-op.
+
+    Pass-order convention: runs AFTER InjectHMXThreadIdArg and BEFORE
+    InjectHMXQueueArg, so the resulting layout is
+    `(..., %tid: i32, %vtcm_base: memref<?xi8, 1>, %queue: !llvm.ptr)`.
+  }];
+  let constructor = "mlir::hexagon::createInjectHMXVtcmBaseArgPass()";
 }
 
 def ConvTiling : Pass<"conv-tiling", "func::FuncOp"> {
@@ -660,6 +791,32 @@ def OutlineLinalgGeneric : Pass<"outline-linalg-generic", "mlir::ModuleOp"> {
                            "LLVM::LLVMDialect"];
 }
 
+def HexagonSimpleExtendVA :
+    Pass<"hexagon-simple-extend-va", "mlir::ModuleOp"> {
+  let summary = "Simple extendVA: replace large memref args with i32 fds "
+                "and insert map_pa_to_va at first use (post-bufferization)";
+  let description = [{
+    For each function arg whose byte size >= chunkBytes:
+    - Replaces the arg with an i32 fd.
+    - Inserts hexagonmem.map_pa_to_va at the function entry to produce a VA
+      memref, then replaces all uses with the mapped result.
+    - Propagates i32 fd types through call sites to outlined callees.
+    Runs post-bufferization after the regular linalg-to-scf lowering.
+    Does not append a trailing fd array argument.
+  }];
+  let constructor = "hexagon::createHexagonSimpleExtendVAPass()";
+  let dependentDialects = ["func::FuncDialect", "memref::MemRefDialect",
+                            "arith::ArithDialect",
+                            "hexagonmem::HexagonMemDialect"];
+  let options = [
+    Option<"chunkBytes", "chunk-bytes", "int64_t",
+           /*default=*/"1048576",
+           "Byte threshold above which a memref arg is replaced with an "
+           "i32 fd (default 1 MB).">
+  ];
+}
+
+
 def HexagonDeallocAfterLastUse :
   Pass<"hexagon-dealloc-after-last-use", "mlir::ModuleOp"> {
   let summary = "Place memref and hexagonmem deallocs after the last use";
@@ -699,6 +856,57 @@ def HexagonDeallocAfterLastUse :
   ];
 }
 
+
+// --- Debug tooling (off by default) ---
+
+def HexagonInjectProgressPrints :
+    Pass<"hexagon-inject-progress-prints", "mlir::ModuleOp"> {
+  let summary = "Inject a model-entry marker and per-kernel inclusive durations "
+                "(post-FuncToLLVM)";
+  let description = [{
+    Injects `llvm.call @printf` at the public entry function ("[progress]
+    <func> dt=0us") and "[kernel-time] ..." lines before every return of the
+    entry and of each outlined function. Requires LLVM dialect.
+  }];
+  let constructor = "hexagon::createHexagonInjectProgressPrintsPass()";
+  let dependentDialects = ["LLVM::LLVMDialect", "func::FuncDialect"];
+}
+
+def HexagonPrintArgPointers :
+    Pass<"hexagon-print-arg-pointers", "mlir::ModuleOp"> {
+  let summary = "Print allocated pointer of each memref arg at entry of "
+                "outlined functions (post-FuncToLLVM, debug)";
+  let constructor = "hexagon::createHexagonPrintArgPointersPass()";
+  let dependentDialects = ["LLVM::LLVMDialect"];
+}
+
+def HexagonInjectMemrefPrint :
+    Pass<"hexagon-inject-memref-print", "mlir::ModuleOp"> {
+  let summary = "Inject runtime calls to print memref values at function entry "
+                "(before FinalizeMemRefToLLVMConversionPass)";
+  let description = [{
+    For every function, injects calls to hexagon_print_memref_values_<ty> for
+    each statically shaped memref argument.
+  }];
+  let constructor = "hexagon::createHexagonInjectMemrefPrintPass()";
+  let dependentDialects = ["memref::MemRefDialect", "func::FuncDialect"];
+}
+
+def DisableI1Vectorization : Pass<"disable-i1-vectorization", "mlir::ModuleOp"> {
+  let summary = "Mark linalg ops with i1 tensor operands or results to skip "
+                "vectorization";
+  let description = [{
+    Walks all linalg ops and attaches the `hexagon.disable_vectorization` unit
+    attribute to any op that has at least one ranked-tensor operand or result
+    with element type i1 (boolean predicate tensors).  The hexagon-vectorization
+    pass checks this attribute and skips marked ops, preventing the emission of
+    <N x i1> vector stores that have no ISel pattern on Hexagon (e.g. the
+    v32i1 store failure).
+
+    This pass should run before hexagon-vectorization.
+  }];
+  let constructor = "hexagon::createDisableI1VectorizationPass()";
+}
 
 def FoldMulFByZeroPass : Pass<"fold-mulf-by-zero"> {
   let summary = "Add pass to fold x * 0 => 0 when fast math is enabled.";
@@ -801,7 +1009,7 @@ def LowerHexKLMatmulToMacro : InterfacePass<"lower-hexkl-matmul-to-macro", "mlir
     This pass lowers hexkl::MatmulOp to a single call to the optimized
     hexkl_macro_mm_f16 library function, handling layout transformations
     for activations (RM→AH) and output (AH→RM). Assumes weights are
-    already in WH layout (pre-transformed by PreprocessWeightsForHMX pass).
+    already in WH layout (pre-transformed by host-side weight packing).
   }];
   let constructor = "mlir::hexagon::createLowerHexKLMatmulToMacroPass()";
 }
@@ -1045,63 +1253,6 @@ def SpecializeTranscendentals : Pass<"specialize-transcendentals", "func::FuncOp
                             (1 - exp(-2*x)) / (1 + exp(-2*x)).
   }];
   let constructor = "hexagon::createSpecializeTranscendentalsPass()";
-}
-
-def InjectHMXThreadIdArg : Pass<"inject-hmx-thread-id-arg", "func::FuncOp"> {
-  let summary = "Inject a trailing i32 thread-ID argument into every func.func";
-  let description = [{
-    Adds a trailing i32 thread-ID function argument (annotated with the
-    hmx.thread_id_arg function attribute) to every func.func.  This argument
-    is subsequently read by DecomposeHexKLMatmulToDaemonPass to route per-thread
-    HMX operations.
-
-    The pass is idempotent: re-running on an already-annotated function is a
-    no-op.
-
-    Must run before DecomposeHexKLMatmulToDaemonPass.
-  }];
-  let constructor = "mlir::hexagon::createInjectHMXThreadIdArgPass()";
-}
-
-def InjectHMXQueueArg : Pass<"inject-hmx-queue-arg", "func::FuncOp"> {
-  let summary = "Inject a trailing !llvm.ptr HMX-queue argument into every func.func";
-  let description = [{
-    Adds a trailing !llvm.ptr argument (annotated with the hmx.queue_arg
-    function attribute) to every func.func.  In the HMX-daemon model the
-    wrapper allocates one HMXQueue per kernel invocation and forwards the
-    pointer through this argument; DecomposeHexKLMatmulToDaemonPass uses it to
-    emit HMX dispatch / wait_idle calls.
-
-    The pass is idempotent: re-running on an already-annotated function is a
-    no-op.
-
-    Pass-order convention: runs AFTER InjectHMXThreadIdArg, so the resulting
-    layout is `(..., %tid: i32, %queue: !llvm.ptr)`.
-  }];
-  let constructor = "mlir::hexagon::createInjectHMXQueueArgPass()";
-}
-
-def InjectHMXVtcmBaseArg : Pass<"inject-hmx-vtcm-base-arg", "func::FuncOp"> {
-  let summary = "Inject a trailing memref<?xi8, 1> VTCM-base argument into "
-                "every func.func";
-  let description = [{
-    Adds a trailing memref<?xi8, 1> argument (annotated with the
-    hexkl_hmx.vtcm_base_arg function attribute) to every func.func.  In the HMX
-    micro-daemon model the wrapper acquires one shared VTCM region and forwards
-    its un-sliced base through this argument; DecomposeHexKLMatmulToDaemonPass
-    derives each worker's slice from it as `threadId * vtcmPerInstanceBytes`.
-
-    The element type and address space (i8, space 1) mirror the alloc type used
-    by DecomposeHexKLMatmulPass so both paths agree on the VTCM memref type.
-
-    The pass is idempotent: re-running on an already-annotated function is a
-    no-op.
-
-    Pass-order convention: runs AFTER InjectHMXThreadIdArg and BEFORE
-    InjectHMXQueueArg, so the resulting layout is
-    `(..., %tid: i32, %vtcm_base: memref<?xi8, 1>, %queue: !llvm.ptr)`.
-  }];
-  let constructor = "mlir::hexagon::createInjectHMXVtcmBaseArgPass()";
 }
 
 #endif

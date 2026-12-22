@@ -1,13 +1,3 @@
-# ===- test_dsp_scatter_untested.py ----------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
-
 import torch
 import triton.language as tl
 from triton.backends.qcom_hexagon_backend.driver import HexagonDriver

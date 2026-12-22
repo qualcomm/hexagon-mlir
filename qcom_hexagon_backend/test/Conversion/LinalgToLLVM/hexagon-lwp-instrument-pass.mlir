@@ -1,12 +1,3 @@
-//===- hexagon-lwp-instrument-pass.mlir -----------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -linalg-to-llvm="enable-lwp=true" | FileCheck %s
 // -check-prefixes=CHECK
 
@@ -24,6 +15,16 @@ module {
 
     return %result : f32
   }
+
+  func.func private @callee() -> f32 {
+    %zero = arith.constant 0.0 : f32
+    return %zero : f32
+  }
+
+  func.func @call_site() -> f32 {
+    %result = func.call @callee() : () -> f32
+    return %result : f32
+  }
 }
 
 // CHECK: llvm.mlir.global internal constant @handler_name("lwp_handler\00") {addr_space = 0 : i32}
@@ -32,3 +33,8 @@ module {
 // CHECK: %[[ADDR:.*]] = llvm.getelementptr {{.*}} : (!llvm.ptr) -> !llvm.ptr, !llvm.array<12 x i8>
 // CHECK: llvm.call @llvm.hexagon.instrprof.custom(%[[ADDR]], %[[MARKER]]) : (!llvm.ptr, i32) -> ()
 // CHECK: llvm.call @llvm.hexagon.instrprof.custom(%[[ADDR]], %[[MARKER]]) : (!llvm.ptr, i32) -> ()
+// CHECK-LABEL: llvm.func @call_site
+// CHECK: %[[CALL_MARKER:.*]] = llvm.mlir.constant({{[0-9]+}} : i32) : i32
+// CHECK: llvm.call @llvm.hexagon.instrprof.custom({{.*}}, %[[CALL_MARKER]])
+// CHECK: llvm.call @callee
+// CHECK: llvm.call @llvm.hexagon.instrprof.custom({{.*}}, %[[CALL_MARKER]])

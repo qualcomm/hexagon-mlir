@@ -7,19 +7,18 @@
 #
 # ===------------------------------------------------------------------------===
 
-from __future__ import annotations
-
 import sys
 import warnings
 from math import prod
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from torch import Tensor
+from torch import Tensor  # For type annotations
 from triton.backends.qcom_hexagon_backend.compiler import (
     HexagonOptions,
 )
 from triton.backends.qcom_hexagon_backend.hexagon_executor import HexagonExecutor
+from triton.backends.qcom_hexagon_backend.hexagon_options import (
+    normalize_lwp_record_mode,
+)
 from triton.backends.qcom_hexagon_backend.hexagon_launcher_base import (
     HexagonLauncherBase,
     HexagonWrapperGenerator,
@@ -243,8 +242,8 @@ tm.exec(multithread_helper, closures.data());"""
 
         # Extra headers/decls for the daemon path. The HMXMicroDaemon runtime
         # header lives in a bin/runtime module dir that is NOT on the JIT
-        # wrapper's include path, so forward-declare the C externs the wrapper
-        # calls instead of #including it. The
+        # wrapper's include path, so forward-
+        # declare the C externs the wrapper calls instead of #including it. The
         # kernel-side hmx_micro_dispatch / _wait_idle are emitted into the kernel
         # object by the HexKL lowering and resolved at link time, so they are not
         # declared here.
@@ -330,6 +329,10 @@ class TritonHexagonWrapperGenerator(HexagonWrapperGenerator):
     _HMX_DAEMON_PER_INSTANCE_BYTES = (
         2 * _HMX_DAEMON_RING_SLOTS + 3
     ) * _HMX_DAEMON_F16_TILE_BYTES
+
+    _HMX_DAEMON_DEFAULT_VTCM_BUDGET_BYTES = 512 * 1024
+    _HMX_DAEMON_MAX_WORKERS = 4  # Must match HMX_MICRO_QUEUE_MAX_LANES.
+
     # Shared HMX config upper bound; the wrapper needs it at code-generation time.
     _HMX_DAEMON_CONFIG_BYTES = 16384
 
@@ -373,6 +376,11 @@ class TritonHexagonWrapperGenerator(HexagonWrapperGenerator):
         self.micro_daemon = bool(options.get("enableHexKL")) and (
             options.get("hexKLMode") == "micro-daemon"
         )
+        self.hmx_vtcm_budget_bytes = int(
+            options.get(
+                "hmxVtcmBudgetBytes", self._HMX_DAEMON_DEFAULT_VTCM_BUDGET_BYTES
+            )
+        )
         if self.micro_daemon:
             if len(output_profs) > 0:
                 raise ValueError(
@@ -382,7 +390,21 @@ class TritonHexagonWrapperGenerator(HexagonWrapperGenerator):
                 )
             self.multithreading_enabled = True
             self.enable_threaded_spmd = True
-
+            if not 1 <= effective_hvx_workers <= self._HMX_DAEMON_MAX_WORKERS:
+                raise ValueError(
+                    "hexKLMode='micro-daemon' supports between 1 and "
+                    f"{self._HMX_DAEMON_MAX_WORKERS} HVX workers"
+                )
+            # TODO: Max VTCM budget limit must be a target specifc constant
+            if (
+                self.hmx_vtcm_budget_bytes <= 0
+                or self.hmx_vtcm_budget_bytes % 2048 != 0
+                or self.hmx_vtcm_budget_bytes > 0x7FFFFFFF // effective_hvx_workers
+            ):
+                raise ValueError(
+                    "hmxVtcmBudgetBytes must be a positive multiple of 2048 "
+                    "and keep all worker offsets within signed 32-bit range"
+                )
 
         super().__init__(
             input_profs,
@@ -526,9 +548,7 @@ class TritonHexagonWrapperGenerator(HexagonWrapperGenerator):
     def generate_input_declarations(self):
         formatted_tensor_string = super().generate_input_declarations()
         if self.micro_daemon:
-            hmx_slice_bytes_total = (
-                self._HMX_DAEMON_PER_INSTANCE_BYTES * self.actual_threads
-            )
+            hmx_slice_bytes_total = self.hmx_vtcm_budget_bytes * self.actual_threads
             hvx_slice_bytes_total = self.vtcm_per_instance_bytes * self.actual_threads
             # VTCM layout:
             #   [ HMX worker slices | HMX config | HVX worker slices ]
@@ -642,6 +662,21 @@ FuncInput<int8_t, 1> *pVtcmScratch = &wrVtcmScratch;
             cleanup_str += "HAP_compute_res_release(vtcmContextID);\n"
         return cleanup_str
 
+    def generate_tensor_read_from_file_calls(self, file_name, exec_dir):
+        failure_statement = "return -1;"
+        if self.scratch or self.micro_daemon:
+            # Scratch is acquired before reads; the thread pool does not exist yet.
+            failure_statement = "HAP_compute_res_release(vtcmContextID); return -1;"
+        return super().generate_tensor_read_from_file_calls(
+            file_name, exec_dir, failure_statement=failure_statement
+        )
+
+    def generate_tensor_write_to_file_calls(self, fname, exec_dir):
+        # Writes follow dispatch, so failure needs full HMX/VTCM cleanup.
+        return super().generate_tensor_write_to_file_calls(
+            fname, exec_dir, failure_statement=self.generate_cleanup() + "return -1;"
+        )
+
     def generate_closure_definition(self):
         """
         Generates string for closure struct.
@@ -696,9 +731,7 @@ FuncInput<int8_t, 1> *pVtcmScratch = &wrVtcmScratch;
             else:
                 closure_helper_string += f"{indent}closure->S{inp.idx!s},\n"
         if self.micro_daemon:
-            hmx_slice_bytes_total = (
-                self._HMX_DAEMON_PER_INSTANCE_BYTES * self.actual_threads
-            )
+            hmx_slice_bytes_total = self.hmx_vtcm_budget_bytes * self.actual_threads
             hvx_indent = " " * 19
             scratch_memref = ""
             if self.scratch:
@@ -765,10 +798,8 @@ FuncInput<int8_t, 1> *pVtcmScratch = &wrVtcmScratch;
         if self.micro_daemon:
             # vtcmBase/hmx_queue are appended by the template; grid/thread_id
             # too. Only tensor args come from here. The daemon base size operand
-            # is the HMX region total (stride 38912 * workers).
-            hmx_slice_bytes_total = (
-                self._HMX_DAEMON_PER_INSTANCE_BYTES * self.actual_threads
-            )
+            # is the HMX region total (per-worker budget * workers).
+            hmx_slice_bytes_total = self.hmx_vtcm_budget_bytes * self.actual_threads
             # When scratch>0, add a value-init placeholder for the
             # vtcmScratchMemRef field (keeps aggregate-init field ordering) and
             # a per-instance assignment carving the HVX slice from hvxBase.
@@ -901,11 +932,24 @@ class TritonHexagonLauncher(HexagonLauncherBase):
         compiled_enable_multithreading: bool | str | None = None,
         compiled_enable_threaded_dispatch: bool | str | None = None,
         compiled_enable_lwp: bool | str | None = None,
+        compiled_enable_hmx: bool = False,
         compiled_enable_hexkl: bool | str | None = False,
         compiled_hexkl_mode: str | None = None,
         compiled_num_threads: int | str | None = None,
+        compiled_hmx_vtcm_budget_bytes: int | str | None = None,
+        compiled_hmx_n32_group_limit: int | str | None = None,
+        compiled_rhs_multicast_mode: str | None = "off",
+        compiled_lhs_multicast_mode: str | None = "off",
+        compiled_num_m_tiles: int | None = 0,
+        compiled_execution_mode: str | None = "",
+        compiled_nsp_sharding_semantics: bool | None = False,
+        compiled_enable_nsp_sharding: bool | str | None = False,
+        compiled_nsp_cores: int | str | None = 0,
+        compiled_nsp_count: int | str | None = 0,
+        compiled_nsp_threads: int | str | None = 0,
         runtime_options: dict | None = None,
         input_arg_types: list | None = None,
+        compiled_lwp_record_mode: str | None = None,
     ) -> list[Tensor]:
         # Getting the input metadata for effective wrapper codegen.
         input_profs = profile_triton_inputs(inputs, input_arg_types)
@@ -927,8 +971,15 @@ class TritonHexagonLauncher(HexagonLauncherBase):
         # generated wrapper depends on must therefore travel through
         # compiler.py's pack_metadata and be reapplied in this block.
         options = HexagonOptions().__dict__.copy()
+        options.pop("hexKLRuntimeReuseSchedule")  # Fixed in the compiled object.
         if compiled_scratch is not None:
             options["scratch"] = int(compiled_scratch)
+        if compiled_hmx_vtcm_budget_bytes is not None:
+            options["hmxVtcmBudgetBytes"] = int(compiled_hmx_vtcm_budget_bytes)
+        if compiled_hmx_n32_group_limit is not None:
+            options["hmxN32GroupLimit"] = int(compiled_hmx_n32_group_limit)
+        expected_hmx_vtcm_budget_bytes = int(options["hmxVtcmBudgetBytes"])
+        expected_hmx_n32_group_limit = int(options["hmxN32GroupLimit"])
         # Drives actual_threads = min(prod(grid), num_threads), i.e. the worker
         # count baked into the wrapper (plus one for the HMX micro-daemon). Absent
         # for kernels served from a cache packed before the field was appended, in
@@ -956,6 +1007,11 @@ class TritonHexagonLauncher(HexagonLauncherBase):
                 options["enableLWP"] = compiled_enable_lwp.lower() == "true"
             else:
                 options["enableLWP"] = bool(compiled_enable_lwp)
+        if compiled_lwp_record_mode is not None:
+            compiled_lwp_record_mode = normalize_lwp_record_mode(
+                compiled_lwp_record_mode
+            )
+            options["lwpRecordMode"] = compiled_lwp_record_mode
         if compiled_enable_hexkl is not None:
             if isinstance(compiled_enable_hexkl, str):
                 options["enableHexKL"] = compiled_enable_hexkl.lower() == "true"
@@ -968,10 +1024,16 @@ class TritonHexagonLauncher(HexagonLauncherBase):
             # so that newly added flags (e.g. enableThreadedDispatch) are never silently
             # dropped when the kernel is served from a cache built before the flag existed.
             supported_keys = set(options.keys()) | set(HexagonOptions().__dict__.keys())
+            supported_keys.discard("hexKLRuntimeReuseSchedule")
             for key, value in runtime_options.items():
                 if key in supported_keys:
                     # Coerce types to match the compiled-time option types.
-                    if key in ("scratch", "num_threads"):
+                    if key in (
+                        "scratch",
+                        "num_threads",
+                        "hmxVtcmBudgetBytes",
+                        "hmxN32GroupLimit",
+                    ):
                         value = int(value)
                     options[key] = value
             if (
@@ -983,6 +1045,28 @@ class TritonHexagonLauncher(HexagonLauncherBase):
                     "Runtime scratch option does not match compile-time scratch "
                     f"(runtime={runtime_options['scratch']}, "
                     f"compiled={compiled_scratch})."
+                )
+            if (
+                "hmxVtcmBudgetBytes" in runtime_options
+                and int(runtime_options["hmxVtcmBudgetBytes"])
+                != expected_hmx_vtcm_budget_bytes
+            ):
+                raise ValueError(
+                    "Runtime hmxVtcmBudgetBytes does not match the compiled "
+                    "kernel budget "
+                    f"(runtime={runtime_options['hmxVtcmBudgetBytes']}, "
+                    f"compiled={expected_hmx_vtcm_budget_bytes})."
+                )
+            if (
+                "hmxN32GroupLimit" in runtime_options
+                and int(runtime_options["hmxN32GroupLimit"])
+                != expected_hmx_n32_group_limit
+            ):
+                raise ValueError(
+                    "Runtime hmxN32GroupLimit does not match the compiled "
+                    "kernel setting "
+                    f"(runtime={runtime_options['hmxN32GroupLimit']}, "
+                    f"compiled={expected_hmx_n32_group_limit})."
                 )
             unsupported_keys = sorted(set(runtime_options.keys()) - supported_keys)
             # Keep compatibility with Triton call kwargs (e.g. constexpr args)
@@ -998,6 +1082,17 @@ class TritonHexagonLauncher(HexagonLauncherBase):
                     "Unsupported runtime options ignored: " + ", ".join(suspicious),
                     stacklevel=2,
                 )
+
+        options["lwpRecordMode"] = normalize_lwp_record_mode(options["lwpRecordMode"])
+        if (
+            compiled_lwp_record_mode is not None
+            and options["lwpRecordMode"] != compiled_lwp_record_mode
+        ):
+            raise ValueError(
+                "Runtime lwpRecordMode option does not match compile-time "
+                f"lwpRecordMode (runtime={options['lwpRecordMode']}, "
+                f"compiled={compiled_lwp_record_mode})."
+            )
 
         options["num_threads"] = int(options["num_threads"])
         if options["num_threads"] <= 0:
@@ -1016,13 +1111,14 @@ class TritonHexagonLauncher(HexagonLauncherBase):
         hexec = HexagonExecutor(
             kernel_run_id=kernel_run_id,
             enable_lwp=options["enableLWP"],
+            lwp_record_mode=options["lwpRecordMode"],
             enable_hexkl=options["enableHexKL"],
             cleanup_device_post_exec=options["deviceCleanup"],
         )
 
-        # Pass options to the wrapper generator.
-        # TritonHexagonWrapperGenerator will assert for lwp and multithreading conflict.
-        # HexagonWrapperGenerator will create the call to WriteLWPOutput() if lwp is enabled.
+        # Pass options to the wrapper generator. It rejects LWP only when more
+        # than one HVX worker can interleave profiling timestamps.
+        # HexagonWrapperGenerator creates WriteLWPOutput() when LWP is enabled.
         wrapper_generator = TritonHexagonWrapperGenerator(
             input_profs, iterations, func_name, output_profs, launch_grid, options
         )
@@ -1054,29 +1150,12 @@ class TritonHexagonLauncher(HexagonLauncherBase):
         # overwrite each tensor inputs with the execution results.
         # TODO: This isn't a valid assumption to make when a kernel both returns values
         #       and writes back to the input ptrs. Need to refactor to support both simultaneously.
-        output_tensor_count = self.get_output_tensor_path_count(wrapper_generator)
-        assert len(results), output_tensor_count
-        profs = (
-            wrapper_generator.output_profs
-            if (len(wrapper_generator.output_profs) > 0)
-            else wrapper_generator.input_profs
-        )
-        res_idx = 0
-        for out in profs:
-            if out.rank:
-                inputs[out.input_id].copy_(results[res_idx])
-                res_idx += 1
+        profs = wrapper_generator.get_file_output_profiles()
+        assert len(results) == len(profs)
+        if not wrapper_generator.output_profs:
+            for out, result in zip(profs, results):
+                inputs[out.input_id].copy_(result)
         return results
-
-    # TODO: Replace generate_input_output_paths() with a method that allows triton kernels
-    #       to both write back ptrs and return values directly from the kernel
-    @staticmethod
-    def get_output_tensor_path_count(wrapper_generator):
-        if len(wrapper_generator.output_profs) > 0:
-            profs = wrapper_generator.output_profs
-        else:
-            profs = wrapper_generator.input_profs
-        return sum([1 for out in profs if out.rank])
 
 
 # TODO: Specifically related to Triton driver workflow. Currenlty unused and retained
