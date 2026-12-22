@@ -51,6 +51,7 @@ using std::atomic_store_explicit;
 using std::memory_order_acquire;
 using std::memory_order_relaxed;
 using std::memory_order_release;
+using std::memory_order_seq_cst;
 
 #include "HAP_compute_res.h"
 #include "HMXPower.h"
@@ -156,8 +157,15 @@ inline HMXJobOutcome consumeOneJob(HMXMicroQueue *q, HMXMicroLane &lane) {
     if (job.clear_acc) {
       hexkl_micro_hmx_acc_clear_int32();
     }
-    hexkl_micro_hmx_mm_u8i8(vtcmBase, job.act_ah_offset, job.wgt_wh_offset);
+    // The installed HexKL has no mm_deep_* entry points; reduce the consecutive
+    // K-tiles with repeated single-tile calls (the accumulator is not cleared
+    // between them). Tile strides: act 64x32 u8 = 2048 B, wgt 32x32 i8 = 1024 B.
+    for (uint32_t i = 0; i < job.n_blocks; ++i) {
+      hexkl_micro_hmx_mm_u8i8(vtcmBase, job.act_ah_offset + i * 2048U,
+                              job.wgt_wh_offset + i * 1024U);
+    }
     if (job.write_out) {
+      atomic_thread_fence(memory_order_seq_cst);
       hexkl_micro_hmx_acc_read_int32(vtcmBase, q->config_offset,
                                      job.out_offset);
     }
@@ -165,8 +173,13 @@ inline HMXJobOutcome consumeOneJob(HMXMicroQueue *q, HMXMicroLane &lane) {
     if (job.clear_acc) {
       hexkl_micro_hmx_acc_clear_f16();
     }
-    hexkl_micro_hmx_mm_f16(vtcmBase, job.act_ah_offset, job.wgt_wh_offset);
+    // See u8i8 above. Tile strides: act 32x32 f16 = 2048 B, wgt 32x32 f16 = 2048 B.
+    for (uint32_t i = 0; i < job.n_blocks; ++i) {
+      hexkl_micro_hmx_mm_f16(vtcmBase, job.act_ah_offset + i * 2048U,
+                             job.wgt_wh_offset + i * 2048U);
+    }
     if (job.write_out) {
+      atomic_thread_fence(memory_order_seq_cst);
       hexkl_micro_hmx_acc_read_f16(vtcmBase, q->config_offset, job.out_offset);
     }
   }
@@ -255,7 +268,8 @@ HMXMicroQueue *hmx_micro_queue_init(void *mem, void *vtcm_base,
 
 void hmx_micro_dispatch(HMXMicroQueue *q, int worker_id, uint32_t act_ah_offset,
                         uint32_t wgt_wh_offset, uint32_t out_offset,
-                        bool clear_acc, bool write_out, uint32_t job_kind) {
+                        bool clear_acc, bool write_out, uint32_t job_kind,
+                        uint32_t n_blocks) {
   HMXMicroLane &lane = q->lanes[worker_id];
 
   // Backpressure: spin until the lane has a free slot. The daemon advances tail
@@ -277,6 +291,7 @@ void hmx_micro_dispatch(HMXMicroQueue *q, int worker_id, uint32_t act_ah_offset,
   slot.job.act_ah_offset = act_ah_offset;
   slot.job.wgt_wh_offset = wgt_wh_offset;
   slot.job.out_offset = out_offset;
+  slot.job.n_blocks = n_blocks;
 
   // Publication: the RELEASE store on head makes the payload written above
   // visible to the daemon's ACQUIRE load of head. head is the sole publication

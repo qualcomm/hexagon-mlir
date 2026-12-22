@@ -1,12 +1,3 @@
-//===- flatten-zero-loop-assert.mlir --------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -flatten-zero-loop-linalg | FileCheck %s
 
 // Triton can emit a side-effect-only assertion wrapper as a zero-loop

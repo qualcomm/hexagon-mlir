@@ -1,12 +1,3 @@
-//===- expand-math-ops-une.mlir -------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -split-input-file -expand-math-ops | FileCheck %s
 // RUN: linalg-hexagon-opt %s -split-input-file -pass-pipeline='builtin.module(func.func(expand-math-ops{expand-une-on-vectors=false}))' | FileCheck %s --check-prefix=DISABLED
 

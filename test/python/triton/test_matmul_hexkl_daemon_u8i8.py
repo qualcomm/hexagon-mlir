@@ -8,12 +8,15 @@
 # ===------------------------------------------------------------------------===
 #
 # End-to-end quantized matmul through the HexKL micro-op HMX daemon path.
-# int8 x int8 -> int32, multi-threaded.
+# int8 x int8 -> int32, covering single- and multi-threaded launches.
 #
-# HMX uses unsigned activations and signed weights. The lowering computes signed
-# dot exactly as mm_u8i8(A ^ 0x80, B) - 128 * colsum(B), so this test is bit-exact.
+# HMX uses unsigned activations and signed weights. The lowering computes the
+# signed dot exactly as mm_u8i8(A ^ 0x80, B) - 128 * colsum(B), so this test is
+# bit-exact and includes the full int8 range, including -128 and +127.
 #
-# Four programs cover partial M tiles, K/N tiling, and multiple daemon lanes.
+# The VTCM strategy cases use complete 64-row HMX tiles and a fixed one-thread
+# launch. Baseline cases cover partial M tiles, multiple daemon lanes, and an
+# external HVX scratch budget.
 
 import pytest
 
@@ -23,14 +26,11 @@ import triton.language as tl
 from triton.backends.qcom_hexagon_backend.driver import HexagonDriver
 
 triton.runtime.driver.set_active(HexagonDriver())
-
 NUM_PROGRAMS = 4
 
-# Per-instance VTCM: 8 activation slots, 8 weight slots, and one i32 accumulator
-# (32768 B total).
 SCRATCH_BYTES = 8 * 2048 + 8 * 1024 + 8192
-# Keep per-worker slices while avoiding excessive single-page VTCM use.
 MULTI_LANE_SCRATCH_BYTES = 2048
+DEFAULT_HMX_VTCM_BUDGET_BYTES = 512 * 1024
 
 
 @triton.jit
@@ -53,51 +53,148 @@ def matmul_i8_kernel(
 ):
     pid = tl.program_id(0)
 
-    A_block_ptr = tl.make_block_ptr(
-        base=A,
-        shape=(M, K),
-        strides=(stride_am, stride_ak),
-        offsets=(pid * BLOCK_M, 0),
-        block_shape=(BLOCK_M, BLOCK_K),
-        order=(1, 0),
-    )
-    B_block_ptr = tl.make_block_ptr(
-        base=B,
-        shape=(K, N),
-        strides=(stride_bk, stride_bn),
-        offsets=(0, 0),
-        block_shape=(BLOCK_K, BLOCK_N),
-        order=(1, 0),
-    )
-    C_block_ptr = tl.make_block_ptr(
-        base=C,
-        shape=(M, N),
-        strides=(stride_cm, stride_cn),
-        offsets=(pid * BLOCK_M, 0),
-        block_shape=(BLOCK_M, BLOCK_N),
-        order=(1, 0),
-    )
+    for n_tile in range(tl.cdiv(N, BLOCK_N)):
+        acc = tl.full((BLOCK_M, BLOCK_N), 0, tl.int32)
+        for k_tile in range(tl.cdiv(K, BLOCK_K)):
+            A_block_ptr = tl.make_block_ptr(
+                base=A,
+                shape=(M, K),
+                strides=(stride_am, stride_ak),
+                offsets=(pid * BLOCK_M, k_tile * BLOCK_K),
+                block_shape=(BLOCK_M, BLOCK_K),
+                order=(1, 0),
+            )
+            B_block_ptr = tl.make_block_ptr(
+                base=B,
+                shape=(K, N),
+                strides=(stride_bk, stride_bn),
+                offsets=(k_tile * BLOCK_K, n_tile * BLOCK_N),
+                block_shape=(BLOCK_K, BLOCK_N),
+                order=(1, 0),
+            )
 
-    a = tl.load(A_block_ptr)
-    b = tl.load(B_block_ptr)
-    # Signed int8 x int8 accumulating into int32.  Triton requires both operands
-    # to share a dtype, so the mixed unsigned/signed contract HMX actually wants
-    # cannot be written here -- the backend derives it (see the module header).
-    c = tl.dot(a, b, out_dtype=tl.int32)
-    tl.store(C_block_ptr, c)
+            a = tl.load(A_block_ptr, boundary_check=(0, 1), padding_option="zero")
+            b = tl.load(B_block_ptr, boundary_check=(0, 1), padding_option="zero")
+            # Signed int8 x int8 accumulates into int32; the backend derives
+            # the mixed unsigned/signed HMX contract from these operand types.
+            acc = tl.dot(a, b, acc, out_dtype=tl.int32)
+
+        C_block_ptr = tl.make_block_ptr(
+            base=C,
+            shape=(M, N),
+            strides=(stride_cm, stride_cn),
+            offsets=(pid * BLOCK_M, n_tile * BLOCK_N),
+            block_shape=(BLOCK_M, BLOCK_N),
+            order=(1, 0),
+        )
+        tl.store(C_block_ptr, acc, boundary_check=(0, 1))
 
 
+# Cover VTCM output-group strategies plus the multi-thread and scratch
+# configurations used by the baseline daemon tests.
 @pytest.mark.parametrize(
-    "BLOCK_M,K,N,num_threads,scratch_bytes",
+    "BLOCK_M,K,N,BLOCK_K,BLOCK_N,num_threads,scratch_bytes,"
+    "hmx_vtcm_budget_bytes,hmx_n32_group_limit",
     [
-        pytest.param(32, 32, 128, 1, SCRATCH_BYTES, id="partial-m-single-k-multi-n"),
-        pytest.param(64, 128, 64, 1, SCRATCH_BYTES, id="multi-k"),
-        pytest.param(64, 64, 64, 3, MULTI_LANE_SCRATCH_BYTES, id="three-daemon-lanes"),
+        pytest.param(
+            64,
+            1024,
+            256,
+            1024,
+            256,
+            1,
+            0,
+            DEFAULT_HMX_VTCM_BUDGET_BYTES,
+            0,
+            id="full-output-stripe",
+        ),
+        pytest.param(
+            64,
+            512,
+            2048,
+            512,
+            1024,
+            1,
+            0,
+            DEFAULT_HMX_VTCM_BUDGET_BYTES,
+            0,
+            id="n-streamed-tail",
+        ),
+        pytest.param(
+            64,
+            1024,
+            256,
+            1024,
+            256,
+            2,
+            0,
+            DEFAULT_HMX_VTCM_BUDGET_BYTES,
+            0,
+            id="full-output-stripe",
+        ),
+        pytest.param(
+            64,
+            512,
+            2048,
+            512,
+            1024,
+            2,
+            0,
+            DEFAULT_HMX_VTCM_BUDGET_BYTES,
+            0,
+            id="n-streamed-tail",
+        ),
+        pytest.param(
+            64,
+            8192,
+            64,
+            8192,
+            64,
+            1,
+            0,
+            DEFAULT_HMX_VTCM_BUDGET_BYTES,
+            0,
+            id="kn-streamed",
+        ),
+        pytest.param(
+            64,
+            128,
+            64,
+            128,
+            64,
+            1,
+            SCRATCH_BYTES,
+            DEFAULT_HMX_VTCM_BUDGET_BYTES,
+            0,
+            id="multi-k",
+        ),
+        pytest.param(
+            64,
+            64,
+            64,
+            64,
+            64,
+            3,
+            MULTI_LANE_SCRATCH_BYTES,
+            DEFAULT_HMX_VTCM_BUDGET_BYTES,
+            0,
+            id="three-daemon-lanes",
+        ),
     ],
 )
-def test_matmul_hexkl_daemon_u8i8(BLOCK_M, K, N, num_threads, scratch_bytes):
-    torch.manual_seed(0)
+def test_matmul_hexkl_daemon_u8i8(
+    BLOCK_M,
+    K,
+    N,
+    BLOCK_K,
+    BLOCK_N,
+    num_threads,
+    scratch_bytes,
+    hmx_vtcm_budget_bytes,
+    hmx_n32_group_limit,
+):
     M = NUM_PROGRAMS * BLOCK_M
+    torch.manual_seed(0)
 
     # Full int8 range, endpoints included: randint's high bound is exclusive, so
     # this yields [-128, 127].  The -128 and +127 values are the ones that break
@@ -116,8 +213,8 @@ def test_matmul_hexkl_daemon_u8i8(BLOCK_M, K, N, num_threads, scratch_bytes):
         K=K,
         N=N,
         BLOCK_M=BLOCK_M,
-        BLOCK_K=K,
-        BLOCK_N=N,
+        BLOCK_K=BLOCK_K,
+        BLOCK_N=BLOCK_N,
         stride_am=K,
         stride_ak=1,
         stride_bk=N,
@@ -130,15 +227,19 @@ def test_matmul_hexkl_daemon_u8i8(BLOCK_M, K, N, num_threads, scratch_bytes):
         enableSCFLoopUnroll=True,
         enableMultiThreading=False,
         enableThreadedDispatch=False,
+        enableConvertToHexagonmem=scratch_bytes > 0,
+        enableLWP=num_threads == 1,
         enableHexKL=True,
         hexKLMode="micro-daemon",
         scratch=scratch_bytes,
+        hmxVtcmBudgetBytes=hmx_vtcm_budget_bytes,
+        hmxN32GroupLimit=hmx_n32_group_limit,
         num_threads=num_threads,
     )
 
-    # Integer arithmetic throughout, so the expected result is exact.  Widen to
-    # int32 before multiplying so the reference itself cannot overflow (|result|
-    # <= K*128*128 = 1048576 here, comfortably inside int32).
+    # Integer arithmetic throughout, so the expected result is exact. Widen
+    # to int32 before multiplying; even the largest K here stays in range
+    # (8192 * 128 * 128 = 134,217,728).
     reference = A.to(torch.int32) @ B.to(torch.int32)
 
     if not torch.equal(C, reference):
@@ -148,7 +249,8 @@ def test_matmul_hexkl_daemon_u8i8(BLOCK_M, K, N, num_threads, scratch_bytes):
         r, c_ = idx
         pytest.fail(
             f"BLOCK_M={BLOCK_M}, K={K}, N={N}, num_threads={num_threads}, "
-            f"scratch={scratch_bytes}: "
+            f"HMX budget={hmx_vtcm_budget_bytes}, "
+            f"N32 group limit={hmx_n32_group_limit}: "
             f"{bad}/{M * N} elements differ (expected bit-exact). "
             f"First mismatch at [{r},{c_}]: got {int(C[r, c_])}, "
             f"expected {int(reference[r, c_])}, max abs diff "

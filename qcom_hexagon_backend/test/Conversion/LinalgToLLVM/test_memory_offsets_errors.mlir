@@ -1,12 +1,3 @@
-//===- test_memory_offsets_errors.mlir ------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -memory-offsets -split-input-file -verify-diagnostics
 
 // Case 1: Invalid scratch type — warns and falls back to internal alloc.

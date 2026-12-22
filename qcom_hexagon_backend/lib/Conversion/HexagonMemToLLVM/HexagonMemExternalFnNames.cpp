@@ -16,38 +16,33 @@
 using namespace mlir;
 
 std::string hexagonmem::getAllocFnName(bool isCroutonType,
-                                       const std::string &deviceType) {
-  (void)deviceType;
-  if (isCroutonType) {
+                                       const std::string & /*deviceType*/) {
+  if (isCroutonType)
     return "hexagon_runtime_alloc_2d_dsp";
-  } else {
-    return "hexagon_runtime_alloc_1d_dsp";
-  }
+  return "hexagon_runtime_alloc_1d_dsp";
 }
 
 std::string hexagonmem::getDeallocFnName(bool isCroutonType,
-                                         const std::string &deviceType) {
-  (void)deviceType;
-  if (isCroutonType) {
+                                         const std::string & /*deviceType*/) {
+  if (isCroutonType)
     return "hexagon_runtime_free_2d_dsp";
-  } else {
-    return "hexagon_runtime_free_1d_dsp";
-  }
+  return "hexagon_runtime_free_1d_dsp";
 }
 
-std::string hexagonmem::getCopyFnName(const std::string &deviceType) {
-  (void)deviceType;
+std::string hexagonmem::getCopyFnName(const std::string & /*deviceType*/) {
   return "hexagon_runtime_copy_dsp";
 }
 
 std::string
-hexagonmem::getMemrefToCroutonFnName(const std::string &deviceType) {
-  (void)deviceType;
+hexagonmem::getMemrefToCroutonFnName(const std::string & /*deviceType*/) {
   return "hexagon_runtime_build_crouton_dsp";
 }
 
 std::string
-hexagonmem::getCroutonToMemrefFnName(const std::string &deviceType) {
-  (void)deviceType;
+hexagonmem::getCroutonToMemrefFnName(const std::string & /*deviceType*/) {
   return "hexagon_runtime_get_contiguous_memref_dsp";
+}
+
+std::string hexagonmem::getMapPAToVAFnName(const std::string & /*deviceType*/) {
+  return "mapPAToVA_dsp";
 }

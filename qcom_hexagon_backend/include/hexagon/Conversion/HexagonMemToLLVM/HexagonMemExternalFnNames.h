@@ -23,6 +23,7 @@ std::string getDeallocFnName(bool isCroutonType,
 std::string getCopyFnName(const std::string &deviceType = "hexagon");
 std::string getMemrefToCroutonFnName(const std::string &deviceType = "hexagon");
 std::string getCroutonToMemrefFnName(const std::string &deviceType = "hexagon");
+std::string getMapPAToVAFnName(const std::string &deviceType = "hexagon");
 
 } // namespace hexagonmem
 } // namespace mlir

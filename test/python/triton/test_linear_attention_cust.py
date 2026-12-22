@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-
-# ===- test_linear_attention_cust.py ---------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
-
 """Forward linear-attention kernel, tensor-descriptor variant.
 
 This is the make_tensor_descriptor port of test_linear_attention_cust.py

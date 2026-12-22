@@ -10,6 +10,9 @@
 
 from triton._C.libtriton import ir, qcom_hexagon_backend  # type: ignore
 from triton.backends.qcom_hexagon_backend.hexagon_executor import HexagonExecutor
+from triton.backends.qcom_hexagon_backend.hexagon_options import (
+    normalize_lwp_record_mode,
+)
 from triton.backends.qcom_hexagon_backend.hexagon_launcher_base import (
     create_timestamped_folder,
 )
@@ -44,6 +47,10 @@ class MLIRHexagonLauncher:
         enable_etm: bool = False,
         cleanup_device_post_exec: bool = True,
     ):
+        options = dict(options)
+        options["lwpRecordMode"] = normalize_lwp_record_mode(
+            options.get("lwpRecordMode", "timestamps")
+        )
         context = ir.context()
         qcom_hexagon_backend.load_dialects(context)
         mlir_mod = qcom_hexagon_backend.parse_mlir_module_from_file(
@@ -66,6 +73,8 @@ class MLIRHexagonLauncher:
             # options values are strings (required by translate_linalg_to_obj), so
             # parse explicitly — str("False") is truthy and would incorrectly enable LWP/HexKL.
             enable_lwp=options["enableLWP"].lower() == "true",
+            lwp_record_mode=options["lwpRecordMode"],
+            opt_level=int(options.get("hexagonOptLevel", 3)),
             enable_etm=enable_etm,
             enable_hexkl=options["enableHexKL"].lower() == "true",
             cleanup_device_post_exec=cleanup_device_post_exec,

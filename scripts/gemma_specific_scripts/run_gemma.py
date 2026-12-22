@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-
-# ===- run_gemma.py --------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """
 Single entry point for building and running a GemmaV4 model on Hexagon.
 
@@ -21,7 +11,7 @@ compile/exec arguments via a shared options file, then:
 
 Typical use when the device is already configured::
 
-    ./run_gemma.py --gemma-root /path/to/gemma4/model/deps
+    ./run_gemma.py --gemma-root /path/to/gemma/model/deps
 
 All other args have a usable default that can be edited for debug.
 Run ``./run_gemma.py --help`` for the list.
@@ -31,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import json
 import os
 import resource
 import subprocess
@@ -43,6 +34,7 @@ from record_perf import record_run
 from sweep import resolve_sweep_args, run_parameter_sweep
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 
 class _GemmaHelpFormatter(argparse.RawDescriptionHelpFormatter):
@@ -85,6 +77,21 @@ def parse_args(argv=None) -> argparse.Namespace:
     GemmaOptions.add_debug_arguments(p)
     GemmaOptions.add_execution_arguments(p)
     GemmaOptions.add_sweep_arguments(p)
+    p.add_argument(
+        "--prepack",
+        "--prepack-weights",
+        action="store_true",
+        help=(
+            "Select and pack immutable RHS weights with the compiler "
+            "before compilation."
+        ),
+    )
+    p.add_argument(
+        "--prepack-dir",
+        "--prepacked-dir",
+        type=Path,
+        help="Packed archive directory; defaults to the source weights directory.",
+    )
 
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = resolve_sweep_args(p, p.parse_args(raw_argv), raw_argv)
@@ -152,6 +159,90 @@ def _apply_driver_overrides(options: GemmaOptions) -> GemmaOptions:
     return options
 
 
+def _weight_bindings(args) -> list[dict]:
+    """Map @main argument indices to safetensors names.
+
+    Prefer ``functions/forward.meta`` ``input_locations``: constants and runtime
+    inputs are interleaved with the parameters, so argument index != weight
+    ordinal. Fall back to the legacy ``kept_var_idx`` ordering without it.
+    """
+    forward_meta = args.linalg.parent / "functions" / "forward.meta"
+    if forward_meta.is_file():
+        locations = json.loads(forward_meta.read_text())["input_locations"]
+        return [
+            {
+                "function_symbol": "main",
+                "argument_index": index,
+                "tensor_name": location["name"],
+            }
+            for index, location in enumerate(locations)
+            if location["type_"] == "parameter"
+        ]
+    metadata = json.loads(args.metadata.read_text())
+    names = metadata["names"]
+    return [
+        {
+            "function_symbol": "main",
+            "argument_index": index,
+            "tensor_name": names[original],
+        }
+        for index, original in enumerate(metadata["kept_var_idx"])
+        if 0 <= original < len(names)
+    ]
+
+
+def _prepare_packed_inputs(args, options):
+    """Keep compiler selection and host byte packing in their existing owners."""
+    from prepack_weights_wh import pack, prepare_inputs, sha256_file
+
+    if not options.enable_hexkl or options.hexkl_mode != "micro":
+        raise ValueError("--prepack requires --enable-hexkl and HexKL Micro")
+    if args.chop_debug or args.no_inputs:
+        raise ValueError("--prepack requires a full model and real weight inputs")
+    work = args.out_dir / "prepacked"
+    work.mkdir(parents=True, exist_ok=True)
+    # Gemma export metadata supplies identities; selection stays in the compiler.
+    weights = _weight_bindings(args)
+    bindings = work / "bindings.json"
+    bindings.write_text(
+        json.dumps({"format": "hexkl_weight_bindings_v1", "weights": weights}, indent=2)
+        + "\n"
+    )
+    plan, prepared = work / "wh_mapping.json", work / "prepared.mlir"
+    directory = args.prepack_dir or args.weights.parent
+    archive = directory / f"{args.weights.stem}_wh.safetensors"
+    optimizer = os.environ.get("HEXKL_OPT")
+    if not optimizer:
+        from triton._C import libtriton
+
+        binary = (
+            Path(libtriton.__file__).resolve().parent
+            / "third_party/qcom_hexagon_backend/bin/linalg-hexagon-opt"
+        )
+        optimizer = str(binary) if binary.is_file() else "linalg-hexagon-opt"
+    prepare_inputs(
+        args.linalg, bindings, plan, optimizer=optimizer, prepared_ir=prepared
+    )
+    report = pack(args.weights, archive, archive.with_suffix(".json"), plan)
+    signature = {
+        "prepared_ir_sha256": sha256_file(prepared),
+        "plan_sha256": sha256_file(plan),
+        "source_weights_sha256": report["source_sha256"],
+        "packed_weights_sha256": report["output_sha256"],
+        "compiler_options": options.compiler_options(),
+        "llvm_args": options.effective_hexagon_llvm_args(),
+    }
+    if args.skip_compile:
+        stamp = args.obj.with_suffix(".prepacked.json")
+        expected = dict(signature, object_sha256=sha256_file(args.obj))
+        if not stamp.is_file() or json.loads(stamp.read_text()) != expected:
+            raise ValueError("Packed build changed; rerun without --skip-compile")
+    args.linalg, args.weights = prepared, archive
+    args.packed_plan = plan
+    print(f"=== Using compiler-selected packed weights: {archive} ===", flush=True)
+    return signature
+
+
 def run_compile(
     args: argparse.Namespace,
     gemma_options_path: Path,
@@ -159,8 +250,8 @@ def run_compile(
 ) -> None:
     print(f"=== Compiling {args.linalg} -> {args.obj} ===", flush=True)
     env = os.environ.copy()
-    env["GEMMA4_OUT_DIR"] = str(args.out_dir)
-    env["GEMMA4_OBJ_PATH"] = str(args.obj)
+    env["GEMMA_OUT_DIR"] = str(args.out_dir)
+    env["GEMMA_OBJ_PATH"] = str(args.obj)
     env["CHOP_AFTER_CALL"] = args.chop_after_call
     env["CHOP_OCCURRENCE"] = str(args.chop_occurrence)
     env["MLIR_ENABLE_DUMP"] = "1" if args.dump_ir else "0"
@@ -297,16 +388,18 @@ def run_on_device(
     env = os.environ.copy()
     env["ANDROID_HOST"] = args.android_host  # validated non-empty in parse_args
     env["ANDROID_SERIAL"] = args.android_serial
-    env["GEMMA4_OBJ"] = str(args.obj)
-    env["GEMMA4_LINALG"] = str(args.linalg)
-    env["GEMMA4_PROMPTS"] = args.prompts
-    env["GEMMA4_NO_INPUTS"] = "1" if args.no_inputs else "0"
+    env["GEMMA_OBJ"] = str(args.obj)
+    env["GEMMA_LINALG"] = str(args.linalg)
+    env["GEMMA_PROMPTS"] = args.prompts
+    env["GEMMA_NO_INPUTS"] = "1" if args.no_inputs else "0"
     env["HEXAGON_RIBBON_STACK_SIZE"] = str(gemma_options.ribbon_stack_bytes)
     # These are absent in --chop-debug mode (the stub run needs no real data).
+    if getattr(args, "packed_plan", None) is not None:
+        env["GEMMA_PACKED_PLAN"] = str(args.packed_plan)
     if args.weights is not None:
-        env["GEMMA4_WEIGHTS"] = str(args.weights)
+        env["GEMMA_WEIGHTS"] = str(args.weights)
     if args.metadata is not None:
-        env["GEMMA4_METADATA"] = str(args.metadata)
+        env["GEMMA_METADATA"] = str(args.metadata)
     if args.tokenizer_dir is not None:
         env["TOKENIZER_DIR"] = str(args.tokenizer_dir)
     # Use the active python's bundled libstdc++ (often newer than system).
@@ -316,9 +409,33 @@ def run_on_device(
         + ([env["LD_LIBRARY_PATH"]] if env.get("LD_LIBRARY_PATH") else [])
     )
 
-    # Clear stale device artifacts before pushing model inputs.
-    print("--- Cleaning /data/local/tmp on device ---", flush=True)
-    subprocess.run(_adb_base(args) + ["shell", "rm -rf /data/local/tmp/*"], check=True)
+    if args.use_existing_device_dir:
+        listing = subprocess.run(
+            _adb_base(args) + ["shell", "ls -d /data/local/tmp/main-* 2>/dev/null"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        existing = sorted(
+            line.strip() for line in listing.stdout.splitlines() if line.strip()
+        )
+        if existing:
+            env["GEMMA_EXISTING_DEVICE_DIR"] = existing[-1].split("/")[-1]
+            print(f"--- Reusing existing device dir: {existing[-1]} ---", flush=True)
+        else:
+            print(
+                "--- --use-existing-device-dir: no main-* dir on device; "
+                "pushing fresh ---",
+                flush=True,
+            )
+
+    # Clear stale device artifacts before pushing model inputs, unless the
+    # inputs of an earlier run are being reused.
+    if "GEMMA_EXISTING_DEVICE_DIR" not in env:
+        print("--- Cleaning /data/local/tmp on device ---", flush=True)
+        subprocess.run(
+            _adb_base(args) + ["shell", "rm -rf /data/local/tmp/*"], check=True
+        )
 
     # ---- process stack + device setup ---------------------------------------
     resource.setrlimit(
@@ -376,11 +493,32 @@ def main(argv=None) -> int:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     gemma_options = _apply_driver_overrides(GemmaOptions.from_args(args))
+    if args.prepack_dir is not None and not args.prepack:
+        raise ValueError("--prepack-dir requires --prepack")
+    signature = _prepare_packed_inputs(args, gemma_options) if args.prepack else None
+    if args.skip_compile and not args.prepack:
+        stamp = args.obj.with_suffix(".prepacked.json")
+        if stamp.is_file():
+            from prepack_weights_wh import sha256_file
+
+            if json.loads(stamp.read_text())["object_sha256"] == sha256_file(args.obj):
+                raise ValueError(
+                    "This object requires --prepack for its packed input contract"
+                )
     gemma_options_path = args.out_dir / "gemma_options.json"
     gemma_options.write(gemma_options_path)
 
     if not args.skip_compile:
         run_compile(args, gemma_options_path, gemma_options)
+        if signature is not None:
+            from prepack_weights_wh import sha256_file
+
+            args.obj.with_suffix(".prepacked.json").write_text(
+                json.dumps(
+                    dict(signature, object_sha256=sha256_file(args.obj)), indent=2
+                )
+                + "\n"
+            )
     else:
         print(f"=== Skipping compile, reusing {args.obj} ===", flush=True)
 

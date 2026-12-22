@@ -218,7 +218,6 @@ LowerDMAStart::matchAndRewrite(memref::DmaStartOp op, OpAdaptor adaptor,
         (LLVM::SDivOp::create(rewriter, loc, transferSize, widthInBytes))
             ->getResult(0);
 
-    // Same as DMAToQShimPass.cpp
     // For 2D DMA, src and dst may have different row spacing in memory.
     // For example, a DDR memref that is a slice of a larger buffer has
     // gaps between rows (the stride between rows equals the full buffer

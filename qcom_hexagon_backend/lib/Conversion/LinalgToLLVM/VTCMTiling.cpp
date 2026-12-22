@@ -64,17 +64,23 @@
 //```
 
 #include "mlir/Conversion/Passes.h"
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Bufferization/Transforms/BufferViewFlowAnalysis.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Passes.h"
+#include "mlir/Dialect/Linalg/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Tensor/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
 
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/Support/Debug.h"
@@ -83,6 +89,8 @@
 #include "hexagon/Conversion/LinalgToLLVM/Common.h"
 #include "hexagon/Conversion/LinalgToLLVM/LinalgToLLVM.h"
 #include "hexagon/Conversion/LinalgToLLVM/VTCMTilingOptions.h"
+#include "hexagon/Conversion/LinalgToLLVM/VTCMUtils.h"
+#include "hexagon/Transforms/ElideTiledInputStaging.h"
 #include "hexagon/Transforms/OptionsParsing.h"
 
 #define DEBUG_TYPE "vtcm-tiling"
@@ -101,23 +109,15 @@ namespace {
 struct VTCMTilingPass : public ::impl::VTCMTilingBase<VTCMTilingPass> {
   explicit VTCMTilingPass(const VTCMTilingOptions &options) : Base(options) {}
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<bufferization::BufferizationDialect>();
+    registry.insert<affine::AffineDialect, arith::ArithDialect,
+                    bufferization::BufferizationDialect, linalg::LinalgDialect,
+                    memref::MemRefDialect, scf::SCFDialect,
+                    tensor::TensorDialect>();
+    linalg::registerBufferizableOpInterfaceExternalModels(registry);
+    tensor::registerBufferizableOpInterfaceExternalModels(registry);
   }
   void runOnOperation() override;
 };
-
-// Returns true if `op` is a pure elementwise generic: every iterator is
-// "parallel" (no reduction) and every indexing map is an identity
-// permutation of the iteration space (no broadcast, no transpose/gather).
-bool isPureElementwise(linalg::GenericOp op) {
-  for (auto iterType : op.getIteratorTypesArray())
-    if (iterType != utils::IteratorType::parallel)
-      return false;
-  for (AffineMap map : op.getIndexingMapsArray())
-    if (!map.isIdentity())
-      return false;
-  return true;
-}
 
 // Annotate tiled IR for later passes (e.g. double buffering)
 void annotateOp(Operation *op) {
@@ -142,65 +142,6 @@ bool isOutsWriteOnly(linalg::GenericOp op, unsigned outsIdx) {
   return op.getRegionOutputArgs()[outsIdx].use_empty();
 }
 
-/// Allocate a tensor on the specified memory space without copying.
-/// Used this for write-only outputs to avoid an unnecessary DDR read.
-Value allocOnMemorySpace(IRRewriter &rewriter, Value rankedTensor, Location loc,
-                         unsigned memorySpace) {
-  auto sourceType = ::llvm::cast<RankedTensorType>(rankedTensor.getType());
-  SmallVector<Value> dynamicSizes;
-  for (auto [dim, size] : llvm::enumerate(sourceType.getShape()))
-    if (ShapedType::isDynamic(size))
-      dynamicSizes.push_back(
-          tensor::DimOp::create(rewriter, loc, rankedTensor, dim));
-  rewriter.setInsertionPointAfterValue(rankedTensor);
-  auto allocOp = bufferization::AllocTensorOp::create(rewriter, loc, sourceType,
-                                                      dynamicSizes);
-  allocOp.setMemorySpaceAttr(
-      rewriter.getIntegerAttr(rewriter.getI64Type(), memorySpace));
-  return allocOp.getResult();
-}
-
-/// Allocate a fresh tensor on VTCM without copying content.
-inline Value allocOnVTCM(IRRewriter &rewriter, Value rankedTensor,
-                         Location loc) {
-  return allocOnMemorySpace(rewriter, rankedTensor, loc, VTCM_ADDRESS_SPACE);
-}
-
-/// Takes a 'rankedTensor' value and returns a tensor on the specified memory
-/// space, optionally copying data.
-Value copyToMemorySpace(IRRewriter &rewriter, Value rankedTensor, Location loc,
-                        unsigned memorySpace) {
-  SmallVector<Value> dynamicSizes;
-  auto sourceType = ::llvm::cast<RankedTensorType>(rankedTensor.getType());
-
-  rewriter.setInsertionPointAfterValue(rankedTensor);
-  // For a static-shaped tensor.empty() the contents are undef by definition,
-  // so drop the copy operand — OneShotBufferize will not emit a DDR alloc +
-  // memref.copy for the source.  Dynamic shapes are left unchanged for now:
-  // dropping the copy operand there would require forwarding dynamic sizes to
-  // alloc_tensor, which adds complexity without a known use-case.
-  bool isStaticEmpty = rankedTensor.getDefiningOp<tensor::EmptyOp>() &&
-                       sourceType.hasStaticShape();
-  Value copySource = isStaticEmpty ? Value{} : rankedTensor;
-  auto copyOp = bufferization::AllocTensorOp::create(rewriter, loc, sourceType,
-                                                     dynamicSizes, copySource);
-  copyOp.setMemorySpaceAttr(
-      rewriter.getIntegerAttr(rewriter.getI64Type(), memorySpace));
-  return copyOp.getResult();
-}
-
-/// Takes a 'rankedTensor' value and returns a tensor on DDR.
-inline Value copyToDDR(IRRewriter &rewriter, Value rankedTensor, Location loc) {
-  return copyToMemorySpace(rewriter, rankedTensor, loc,
-                           DEFAULT_DDR_ADDRESS_SPACE);
-}
-
-/// Takes a 'rankedTensor' value and returns a tensor on VTCM.
-inline Value copyToVTCM(IRRewriter &rewriter, Value rankedTensor,
-                        Location loc) {
-  return copyToMemorySpace(rewriter, rankedTensor, loc, VTCM_ADDRESS_SPACE);
-}
-
 /// Return a cloned generic with `newIns` and `newOuts`.
 GenericOp getGenericWithNewOperands(IRRewriter &rewriter, GenericOp op,
                                     SmallVector<Value> &newIns,
@@ -215,15 +156,31 @@ GenericOp getGenericWithNewOperands(IRRewriter &rewriter, GenericOp op,
   return newOp;
 }
 
+static Value promoteOperand(IRRewriter &rewriter, OpOperand &operand,
+                            bool writeOnly,
+                            const InputStagingElision &elision) {
+  Value tensor = operand.get();
+  Location loc = operand.getOwner()->getLoc();
+  if (writeOnly)
+    return allocOnVTCM(rewriter, tensor, loc);
+  // Keep loop-invariant inputs outside the consumer's loop.
+  rewriter.setInsertionPointAfterValue(tensor);
+  if (Value tile = elision.tryCreateTile(rewriter, operand))
+    return tile;
+  return copyToVTCM(rewriter, tensor, loc);
+}
+
 /// Return a linalg generic where `prefetch` tensors are VTCM copies
 /// of data on DDR. Other operands are as in original.
-GenericOp replaceGenericWithPrefetchedOperands(IRRewriter &rewriter,
-                                               GenericOp op,
-                                               SmallVector<bool> prefetch) {
+GenericOp
+replaceGenericWithPrefetchedOperands(IRRewriter &rewriter, GenericOp op,
+                                     SmallVector<bool> prefetch,
+                                     const InputStagingElision &elision) {
   SmallVector<Value> newIns;
   SmallVector<Value> newOuts;
 
   for (OpOperand &opOperand : op->getOpOperands()) {
+    rewriter.setInsertionPoint(op);
     auto idx = opOperand.getOperandNumber();
     Value globalTensor = op->getOperand(idx);
     Value newTensor = globalTensor;
@@ -231,9 +188,7 @@ GenericOp replaceGenericWithPrefetchedOperands(IRRewriter &rewriter,
     if (prefetch[idx]) {
       bool writeOnly = op.isDpsInit(&opOperand) &&
                        isOutsWriteOnly(op, idx - op.getNumDpsInputs());
-      // allocate space on VTCM for the prefetched. Copy only if 'read'.
-      newTensor = writeOnly ? allocOnVTCM(rewriter, globalTensor, op.getLoc())
-                            : copyToVTCM(rewriter, globalTensor, op.getLoc());
+      newTensor = promoteOperand(rewriter, opOperand, writeOnly, elision);
     }
     op.isDpsInit(&opOperand) ? newOuts.push_back(newTensor)
                              : newIns.push_back(newTensor);
@@ -245,11 +200,13 @@ GenericOp replaceGenericWithPrefetchedOperands(IRRewriter &rewriter,
 
 /// Replace tiled generic that operates on slices from DDR,
 /// to a new generic that operates on copies on VTCM.
-LogicalResult replaceTiledGenericWithVTCMSlices(IRRewriter &rewriter,
-                                                GenericOp top,
-                                                SmallVector<bool> prefetch) {
+LogicalResult
+replaceTiledGenericWithVTCMSlices(IRRewriter &rewriter, GenericOp top,
+                                  SmallVector<bool> prefetch,
+                                  const InputStagingElision &elision) {
   SmallVector<Value> newIns, newOuts;
   for (OpOperand &opOperand : top->getOpOperands()) {
+    rewriter.setInsertionPoint(top);
     auto idx = opOperand.getOperandNumber();
     Value globalTensor = top->getOperand(idx);
     Value newTensor = globalTensor;
@@ -259,13 +216,7 @@ LogicalResult replaceTiledGenericWithVTCMSlices(IRRewriter &rewriter,
         return failure();
       bool writeOnly = top.isDpsInit(&opOperand) &&
                        isOutsWriteOnly(top, idx - top.getNumDpsInputs());
-      if (writeOnly) {
-        // Write-only out: allocate on VTCM space; without the copy.
-        // The slice become dead and will be removed by canonicalize.
-        newTensor = allocOnVTCM(rewriter, globalTensor, top.getLoc());
-      } else {
-        newTensor = copyToVTCM(rewriter, globalTensor, top.getLoc());
-      }
+      newTensor = promoteOperand(rewriter, opOperand, writeOnly, elision);
     }
     top.isDpsInit(&opOperand) ? newOuts.push_back(newTensor)
                               : newIns.push_back(newTensor);
@@ -295,6 +246,8 @@ void VTCMTilingPass::runOnOperation() {
   auto funcOp = getOperation();
 
   funcOp.walk([&](linalg::GenericOp op) {
+    if (!op.hasPureTensorSemantics())
+      return WalkResult::advance();
     IRRewriter rewriter(op.getContext());
 
     // Skip generics already enclosed by a tiled scf.for annotated with
@@ -306,15 +259,8 @@ void VTCMTilingPass::runOnOperation() {
         return WalkResult::advance();
     }
 
-    // Pure elementwise ops never benefit from VTCM residency -- every
-    // operand element is touched exactly once regardless of tiling,
-    // so staging only adds alloc+DMA-copy+free overhead on both the
-    // way in and the way out. Leave the op untouched; it bufferizes to
-    // plain memrefs operating directly on DDR. Respect an explicit
-    // user-provided tile size (e.g. from a test or tool invocation) as an
-    // intentional override of this default.
-    if (!userProvidedTileSizes && isPureElementwise(op)) {
-      DBG("skipping VTCM staging for pure elementwise op: " << op);
+    if (!userProvidedTileSizes && isTerminalElementwiseGeneric(op)) {
+      DBG("skipping VTCM staging for terminal elementwise op: " << op);
       return WalkResult::advance();
     }
 
@@ -324,11 +270,13 @@ void VTCMTilingPass::runOnOperation() {
     if (failed(vtcmTilingOptions))
       return WalkResult::advance();
 
+    InputStagingElision elision(op);
+
     // Replace with a new generic where operands which fit completely
     // into VTCM (prefetch 'set') are copied to VTCM before tiling, then copy
     // the corresponding results back to DDR.
     linalg::GenericOp prefetchOp =
-        replaceGenericWithPrefetchedOperands(rewriter, op, prefetch);
+        replaceGenericWithPrefetchedOperands(rewriter, op, prefetch, elision);
     copyResultsToDDR(rewriter, prefetchOp, prefetch);
 
     rewriter.setInsertionPointAfter(prefetchOp);
@@ -340,13 +288,22 @@ void VTCMTilingPass::runOnOperation() {
     // annotate generated loop for reference.
     annotateTiledLoop(prefetchOp, *tiledOp);
 
+    elision.updateForTiling(*tiledOp);
     auto top = llvm::dyn_cast<GenericOp>(tiledOp->op.getOperation());
-    if (failed(replaceTiledGenericWithVTCMSlices(rewriter, top, prefetch)))
+    if (failed(replaceTiledGenericWithVTCMSlices(rewriter, top, prefetch,
+                                                 elision)))
       return WalkResult::advance();
 
     rewriter.replaceOp(prefetchOp, tiledOp->tensorResults);
     return WalkResult::advance();
   });
+  RewritePatternSet patterns(&getContext());
+  tensor::ExtractSliceOp::getCanonicalizationPatterns(patterns, &getContext());
+  if (failed(applyPatternsGreedily(funcOp, std::move(patterns))))
+    return signalPassFailure();
+  IRRewriter rewriter(&getContext());
+  if (auto fn = dyn_cast<func::FuncOp>(funcOp.getOperation()))
+    eraseUnusedInputSnapshots(fn, rewriter);
 }
 } // namespace
 

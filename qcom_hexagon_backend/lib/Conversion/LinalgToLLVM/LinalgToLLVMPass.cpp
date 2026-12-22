@@ -54,6 +54,8 @@
 #include "llvm/TargetParser/Triple.h"
 
 #include "hexagon/Conversion/ShardToLLVM/Passes.h"
+#include "hexagon/NSP/NSPPasses.h"
+#include "hexagon/Transforms/Passes.h"
 
 #define DEBUG_TYPE "linalg-to-llvm"
 
@@ -74,21 +76,55 @@ public:
       : Base(options) {}
 
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<func::FuncDialect, arith::ArithDialect, math::MathDialect,
-                    linalg::LinalgDialect, affine::AffineDialect,
-                    scf::SCFDialect, async::AsyncDialect, tensor::TensorDialect,
-                    cf::ControlFlowDialect, bufferization::BufferizationDialect,
-                    vector::VectorDialect, memref::MemRefDialect,
-                    LLVM::LLVMDialect, crouton::CroutonDialect, ttx::TTXDialect,
-                    tptr::HexagonTPtrDialect, hexagonmem::HexagonMemDialect,
-                    hexkl::HexKLDialect,
-                    quant::QuantDialect, shard::ShardDialect, ptr::PtrDialect,
-                    composite::CompositeDialect>();
+    registry.insert<
+        func::FuncDialect, arith::ArithDialect, math::MathDialect,
+        linalg::LinalgDialect, affine::AffineDialect, scf::SCFDialect,
+        async::AsyncDialect, tensor::TensorDialect, cf::ControlFlowDialect,
+        bufferization::BufferizationDialect, vector::VectorDialect,
+        memref::MemRefDialect, LLVM::LLVMDialect, crouton::CroutonDialect,
+        ttx::TTXDialect, tptr::HexagonTPtrDialect,
+        hexagonmem::HexagonMemDialect, hexkl::HexKLDialect, quant::QuantDialect,
+        shard::ShardDialect, ptr::PtrDialect, composite::CompositeDialect>();
   }
 
   void runOnOperation() override {
     auto moduleOp = getOperation();
     MLIRContext *context = moduleOp.getContext();
+
+    StringRef reuseSchedule = hexKLRuntimeReuseSchedule;
+    if (reuseSchedule.empty())
+      reuseSchedule = enableHexKL && hexKLMode == "micro"
+                          ? "whole-a-single-strip"
+                          : "legacy";
+
+    if (hexKLRuntimeReuseVtcmBudgetBytes <= 0) {
+      moduleOp.emitError()
+          << "hexkl-runtime-reuse-vtcm-budget-bytes must be positive";
+      return signalPassFailure();
+    }
+
+    if (reuseSchedule != "legacy" && (!enableHexKL || hexKLMode != "micro")) {
+      moduleOp.emitError()
+          << "HexKL runtime reuse requires enable-hexkl=true and "
+             "hexkl-mode=micro";
+      return signalPassFailure();
+    }
+
+    if (fastExpApproxMethod != "polynomial" &&
+        fastExpApproxMethod != "schraudolph") {
+      moduleOp.emitError() << "fast-exp-approx-method must be 'polynomial' or "
+                              "'schraudolph', got '"
+                           << fastExpApproxMethod << "'";
+      return signalPassFailure();
+    }
+    // Schraudolph requires the Hexagon routines pass.
+    if (enableFastExpApprox && fastExpApproxMethod == "schraudolph" &&
+        !enableHexagonRoutines) {
+      moduleOp.emitError()
+          << "fast-exp-approx-method=schraudolph requires "
+             "enable-hexagon-routines, which rewrites llvm.intr.exp";
+      return signalPassFailure();
+    }
 
     setTargetTriple(moduleOp);
     setDataLayout(moduleOp);
@@ -101,6 +137,7 @@ public:
     auto setFusion = [&](auto passOption) {
       passOption.fusionAllowRecompute = fusionAllowRecompute;
       passOption.fusionDoMultiUse = fusionDoMultiUse;
+      passOption.fusionElementwiseOnly = fusionElementwiseOnly;
       return passOption;
     };
 
@@ -113,16 +150,20 @@ public:
       return passOption;
     };
 
-    auto setVTCMTiling = [&](auto passOption) {
-      passOption.tileSizes = tileSizes;
-      // When double buffering is enabled, the buffer count doubles (ping+pong
-      // for each input/output), so halve the VTCM budget so tiles still fit.
+    // When double buffering is enabled, the buffer count doubles (ping+pong
+    // for each input/output), so halve the VTCM budget so tiles still fit.
+    auto getVTCMBudget = [&]() -> int64_t {
       int64_t budget = scratch > 0 ? scratch : 0;
       if (enableDoubleBuffering) {
-        int64_t fullBudget = budget > 0 ? budget : (int64_t)vtcmSizeInBytes;
-        budget = fullBudget / 2;
+        int64_t full = budget > 0 ? budget : (int64_t)vtcmSizeInBytes;
+        budget = full / 2;
       }
-      passOption.vtcmBudget = budget;
+      return budget;
+    };
+
+    auto setVTCMTiling = [&](auto passOption) {
+      passOption.tileSizes = tileSizes;
+      passOption.vtcmBudget = getVTCMBudget();
       return passOption;
     };
 
@@ -157,6 +198,7 @@ public:
     };
 
     auto setLWP = [&](auto passOption) {
+      passOption.lwpRecordMode = lwpRecordMode;
       passOption.disableLWPLoop = disableLWPLoop;
       passOption.LWPloopDepth = LWPloopDepth;
       return passOption;
@@ -193,6 +235,11 @@ public:
     };
 
     PassManager pm(&getContext(), moduleOp.getOperationName());
+
+    // Reject packed RHS operands when HexKL is disabled, because the remaining
+    // lowering pipeline interprets their bytes as row-major data.
+    if (!enableHexKL)
+      pm.addPass(createRejectPrepackedWHInputsPass());
 
     // RequestCWrappersPass adds an attribute to a function if it has a return
     // value which would generate a c-wrapper function during the
@@ -273,6 +320,9 @@ public:
           mlir::hexagon::createFoldCastsIntoMatmulPass());
       pm.addNestedPass<func::FuncOp>(
           createMatmulToHexKLPass(setHexKLMode(MatmulToHexKLOptions{})));
+      // MatmulToHexKL can leave function arguments unused (e.g. the unpacked
+      // weights); drop them to lower the VA footprint of private callees.
+      pm.addPass(createRemoveDeadValuesPass());
       if (hexKLMode == "macro") {
         pm.addNestedPass<func::FuncOp>(
             hexagon::createPreprocessWeightsForHMXPass());
@@ -287,6 +337,64 @@ public:
       pm.addNestedPass<func::FuncOp>(createSeedLayoutConversionsPass());
       pm.addNestedPass<func::FuncOp>(createHexagonExtendPackPass(
           setExtendPack(HexagonExtendPackOptions{})));
+      pm.addPass(createCSEPass());
+    }
+
+    // If NSPSharding is enabled, try to run a fusion pass early
+    if (enableNSPSharding && fusion) {
+      pm.addNestedPass<func::FuncOp>(
+          createHexagonFusionPass(setFusion(HexagonFusionOptions{})));
+      pm.addPass(createEraseUnusedLinalgOperands());
+
+      pm.addPass(createCanonicalizerPass());
+      pm.addPass(createCSEPass());
+    }
+
+    // ===== NSP sharding + Localization + Materialization + Lowering =====
+    // NOTE: Sharding is performed early (except when vectorization is on) to
+    // ensure consistent sharding decisions with the tensor schedule. This
+    // placement allows the sharding planner to work with high-level linalg
+    // operations before they are transformed by tiling, and vectorization
+    // passes.
+    if (enableNSPSharding) {
+      int64_t numCores = nspCores > 0 ? nspCores : nspCount;
+      int64_t numThreads = nspThreads > 0 ? nspThreads : 1;
+
+      // Pre-create shard.grid @nsp before the function-level planner runs in
+      // parallel across all functions (same race as in the nsp-shard pipeline).
+      pm.addPass(mlir::hexagon::createNSPGridInitPass(numCores, numThreads,
+                                                      int64_t{0}));
+
+      pm.addNestedPass<func::FuncOp>(mlir::hexagon::createNSPShardPlannerPass(
+          /*nspCores=*/numCores,
+          /*nspThreads=*/numThreads,
+          /*shardingAllowCollectives=*/shardingAllowCollectives));
+
+      pm.addNestedPass<func::FuncOp>(
+          mlir::hexagon::createNSPShardingPropagationPass());
+
+      pm.addPass(createCanonicalizerPass());
+      pm.addPass(createCSEPass());
+
+      // Performs the Localization Pass for multi-NSP execution
+      pm.addPass(mlir::hexagon::createNSPLocalizePass(
+          /*shardingAllowCollectives=*/shardingAllowCollectives));
+
+      // If vectorization is enabled, it postpones Materialization + Lowering
+      // until after it.
+      if (!enableVectorization) {
+        // Performs a minimal bring-up Materialization Pass for multi-NSP
+        // execution
+        pm.addPass(mlir::hexagon::createNSPMaterializePass());
+
+        pm.addPass(createCanonicalizerPass());
+        pm.addPass(createCSEPass());
+
+        // Lowering shard dialect ops produced by NSPSharding
+        pm.addPass(mlir::hexagon::createShardToLLVMPass());
+      }
+
+      pm.addPass(createCanonicalizerPass());
       pm.addPass(createCSEPass());
     }
 
@@ -315,14 +423,21 @@ public:
       pm.addNestedPass<func::FuncOp>(createFormSCFThreadsPass());
     }
 
-    bool shouldRunFusion = fusion;
+    bool shouldRunFusion = fusion && (!enableNSPSharding || enableVTCMTiling);
 
     // Recognize composite patterns (e.g. softmax) before fusion as the
     // individual linalg.generic ops are more easily matchable.
-    if (enableCompositeOps)
+    if (enableCompositeOps) {
       pm.addNestedPass<func::FuncOp>(createLinalgToCompositePass());
+      pm.addPass(createCanonicalizerPass());
+    }
 
     if (shouldRunFusion) {
+      // Aggressively inline private callees before fusion so that large tensor
+      // arguments propagate from the entry function directly into
+      // linalg.generic ops.
+      if (simpleExtendVA)
+        pm.addPass(mlir::createInlinerPass());
       pm.addNestedPass<func::FuncOp>(
           createHexagonFusionPass(setFusion(HexagonFusionOptions{})));
     }
@@ -363,6 +478,14 @@ public:
           createVTCMMaskWideningPass(setVTCMTiling(VTCMMaskWideningOptions{})));
       pm.addNestedPass<func::FuncOp>(
           createVTCMTilingPass(setVTCMTiling(VTCMTilingOptions{})));
+
+      // Tile composites with the same VTCM budget as VTCMTiling.
+      if (enableCompositeOps) {
+        VTCMTilingCompositeOptions compositeVTCMOpts;
+        compositeVTCMOpts.vtcmBudget = getVTCMBudget();
+        pm.addNestedPass<func::FuncOp>(
+            createVTCMTilingCompositePass(compositeVTCMOpts));
+      }
       pm.addPass(createCanonicalizerPass());
     }
 
@@ -400,7 +523,8 @@ public:
     // for approximation. In approximation we will replace one
     // op such as math.exp with multiple cheaper ops which will
     // be considered heavier by the cost model
-    if (enableFastExpApprox) {
+    // Schraudolph is lowered by the Hexagon routines pass.
+    if (enableFastExpApprox && fastExpApproxMethod == "polynomial") {
       FastExpApproxOptions expOpts;
       expOpts.degree = fastExpApproxDegree;
       pm.addNestedPass<func::FuncOp>(createFastExpApproxPass(expOpts));
@@ -419,6 +543,8 @@ public:
     }
 
     if (enableVectorization) {
+      if (enableFlattenInnerLoops)
+        pm.addNestedPass<func::FuncOp>(createHexagonFlattenInnerLoopsPass());
       pm.addPass(
           createHexagonTilingPass(setsplitTilingRange(setuseInterchangeVector(
               setenableSplitReduction(HexagonTilingOptions{})))));
@@ -456,10 +582,15 @@ public:
     // ===== STEP 2: VECTORIZATION =====
     // Vectorizer now sees cleaner IR with hoisted scalars
     if (enableVectorization) {
+      if (disableI1Vectorization)
+        pm.addPass(createDisableI1VectorizationPass());
       pm.addPass(createHexagonVectorizationPass());
     }
 
     pm.addPass(createRewriteUBPoisonToZeroPass());
+    if (maxScalarizeI1VectorSize > 0)
+      pm.addPass(
+          createScalarizeByteBackedI1TransfersPass(maxScalarizeI1VectorSize));
     pm.addPass(createHexagonVectorLoweringPass());
     pm.addPass(createCanonicalizerPass());
 
@@ -469,6 +600,31 @@ public:
       pm.addPass(createCanonicalizerPass());
     }
     pm.addPass(memref::createResolveShapedTypeResultDimsPass());
+
+    // If vectorization has been enabled, Shard Materialization + Lowering was
+    // postponed until here, but before bufferization.
+    if (enableNSPSharding && enableVectorization) {
+      // Performs the Materialization Pass for multi-NSP execution
+      pm.addPass(mlir::hexagon::createNSPMaterializePass());
+
+      pm.addPass(createCanonicalizerPass());
+      pm.addPass(createCSEPass());
+
+      // Lowering shard dialect ops produced by NSPSharding
+      pm.addPass(mlir::hexagon::createShardToLLVMPass());
+
+      pm.addPass(createCanonicalizerPass());
+      pm.addPass(createCSEPass());
+
+      // Materialization writes each tile into a subview of the output, which
+      // did not exist when RVO first ran; without restrict, bufferization
+      // allocates the tile and copies it out.
+      if (returnValueOptimization) {
+        pm.addNestedPass<func::FuncOp>(createHexagonRVOPass());
+        pm.addPass(createCanonicalizerPass());
+        pm.addPass(createCSEPass());
+      }
+    }
 
     if (enableBufferization) {
       pm.addPass(bufferization::createEmptyTensorEliminationPass());
@@ -511,6 +667,14 @@ public:
       pm.addNestedPass<func::FuncOp>(createCopyCanonicalizationPass());
       pm.addPass(createCanonicalizerPass());
 
+      // Run simpleExtendVA before buffer deallocation.
+      if (simpleExtendVA)
+        pm.addPass(createHexagonSimpleExtendVAPass(vaChunkBytes));
+
+      // Drop memref results that just return a function argument, so the
+      // deallocation passes below don't clone pass-through buffers.
+      pm.addPass(bufferization::createDropEquivalentBufferResultsPass());
+
       // The standard buffer deallocation pipeline must still run here when
       // the standalone last-use strategy is disabled. The standalone strategy
       // runs later, after VTCM allocations and DMA copies have been converted
@@ -545,6 +709,9 @@ public:
 
       pm.addNestedPass<func::FuncOp>(createConvertZeroSizeMemrefPass());
       pm.addPass(createConvertBufferizationToMemRefPass());
+      if (maxScalarizeI1VectorSize > 0)
+        pm.addPass(
+            createScalarizeByteBackedI1TransfersPass(maxScalarizeI1VectorSize));
     }
 
     // Lower composite ops (now in memref form) to vectorized loops.
@@ -577,14 +744,25 @@ public:
             mlir::hexagon::createInjectHMXVtcmBaseArgPass());
         pm.addNestedPass<func::FuncOp>(
             mlir::hexagon::createInjectHMXQueueArgPass());
+        mlir::hexagon::DecomposeHexKLMatmulToDaemonOptions daemonOptions;
+        daemonOptions.vtcmBudgetBytes = hmxVtcmBudgetBytes;
+        daemonOptions.hmxN32GroupLimit = hmxN32GroupLimit;
         pm.addNestedPass<func::FuncOp>(
-            mlir::hexagon::createDecomposeHexKLMatmulToDaemonPass());
+            mlir::hexagon::createDecomposeHexKLMatmulToDaemonPass(
+                daemonOptions));
       } else {
-        // Decompose hexkl.matmul to micro ops (inline accumulator path)
-        pm.addNestedPass<func::FuncOp>(createDecomposeHexKLMatmulPass());
+        // Decompose hexkl.matmul to micro ops
+        DecomposeHexKLMatmulOptions decomposeOptions;
+        decomposeOptions.activationScaleFile = hexKLActScaleFile;
+        decomposeOptions.runtimeReuseSchedule = reuseSchedule.str();
+        decomposeOptions.runtimeReuseVtcmBudgetBytes =
+            hexKLRuntimeReuseVtcmBudgetBytes;
+        // Snapshot caller alias proofs before nested passes mutate functions.
+        pm.addPass(createPrepareHexKLMatmulPass());
+        pm.addNestedPass<func::FuncOp>(
+            createDecomposeHexKLMatmulPass(decomposeOptions));
       }
     }
-
     if (scratch > 0) {
       pm.addNestedPass<func::FuncOp>(createMemoryOffsetsPass());
     }
@@ -616,15 +794,17 @@ public:
     pm.addNestedPass<func::FuncOp>(createHexagonHoistLoopInvariantAllocaPass());
 
     if (enableLWP)
-      pm.addNestedPass<func::FuncOp>(
+      pm.addPass(
           createHexagonLWPPass(setLWP(mlir::hexagon::HexagonLWPPassOptions{})));
 
     pm.addPass(createSCFToControlFlowPass());
     pm.addPass(memref::createExpandStridedMetadataPass());
     pm.addPass(createLowerAffinePass());
     pm.addPass(createSCFToControlFlowPass());
-    pm.addPass(createConvertMathToLLVMPass());
+    // Expand math ops (roundeven, round, ceil, ...) before lowering to LLVM so
+    // they do not become libcalls (e.g. roundevenf) the DSP cannot resolve.
     pm.addNestedPass<func::FuncOp>(createExpandMathOpsPass());
+    pm.addPass(createConvertMathToLLVMPass());
 
     if (expandBoolVec)
       pm.addNestedPass<func::FuncOp>(createExpandBoolVecPass());
@@ -645,6 +825,11 @@ public:
         setIndexBitwidth(ConvertIndexToLLVMPassOptions{})));
 
     pm.addPass(createConvertAsyncToLLVMPass());
+
+    // Debug: print static memref values before memref->LLVM finalization.
+    if (injectMemrefPrint)
+      pm.addPass(createHexagonInjectMemrefPrintPass(memrefPrintNumValues));
+
     pm.addPass(createConvertFuncToLLVMPass(ConvertFuncToLLVMPassOptions{}));
 
     pm.addPass(hexagon::createDMAToLLVMPass());
@@ -669,8 +854,18 @@ public:
     pm.addPass(createCSEPass());
     pm.addPass(createReconcileUnrealizedCastsPass());
 
-    if (enableHexagonRoutines)
-      pm.addPass(createHexagonLLVMEnableHexagonRoutinesPass());
+    // printf-based instrumentation (requires LLVM dialect).
+    if (injectProgressPrints)
+      pm.addPass(createHexagonInjectProgressPrintsPass());
+    if (printArgPointers)
+      pm.addPass(createHexagonPrintArgPointersPass());
+
+    if (enableHexagonRoutines) {
+      HexagonLLVMEnableHexagonRoutinesOptions routineOpts;
+      routineOpts.useSchraudolphExp =
+          enableFastExpApprox && fastExpApproxMethod == "schraudolph";
+      pm.addPass(createHexagonLLVMEnableHexagonRoutinesPass(routineOpts));
+    }
 
     if (failed(runPipeline(pm, getOperation()))) {
       signalPassFailure();

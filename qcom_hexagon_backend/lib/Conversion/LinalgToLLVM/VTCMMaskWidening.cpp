@@ -126,8 +126,9 @@ Value widenToByte(IRRewriter &rewriter, Value rankedTensor, Location loc) {
 /// insert an `arith.extui` converting the yielded value to the new element
 /// type.
 ///
-/// Only reachable for write-only outs, so the init block argument has no
-/// uses and simply retyping it is safe.
+/// For a read-write out, restore the original element type immediately after
+/// the retyped block argument and redirect its existing uses to that scalar
+/// value. The yielded value is then extended back to the widened element type.
 void widenGenericOutsInPlace(IRRewriter &rewriter, GenericOp op,
                              ArrayRef<Value> newOuts) {
   auto yieldOp = cast<linalg::YieldOp>(op.getBody()->getTerminator());
@@ -137,10 +138,15 @@ void widenGenericOutsInPlace(IRRewriter &rewriter, GenericOp op,
     BlockArgument arg = op.getRegionOutputArgs()[i];
     if (arg.getType() == newElemType)
       continue;
-    assert(arg.use_empty() &&
-           "widening a read outs argument would also require narrowing it "
-           "on every use inside the region");
+    Type oldElemType = arg.getType();
     arg.setType(newElemType);
+    if (!arg.use_empty()) {
+      rewriter.setInsertionPointToStart(op.getBody());
+      Value restored =
+          arith::TruncIOp::create(rewriter, op.getLoc(), oldElemType, arg)
+              .getResult();
+      rewriter.replaceAllUsesExcept(arg, restored, restored.getDefiningOp());
+    }
     rewriter.setInsertionPoint(yieldOp);
     Value widened = arith::ExtUIOp::create(rewriter, yieldOp.getLoc(),
                                            newElemType, yieldOp.getOperand(i));
@@ -264,8 +270,20 @@ void widenTensorReshapeInPlace(Operation *op) {
 /// widening. The caller only calls this once it has confirmed `op` was
 /// selected at all (via a successful getVTCMTilingOptions query); this
 /// function itself does not consult the per-operand prefetch flags.
+void reconcileGenericOperandTypes(IRRewriter &rewriter, GenericOp op) {
+  SmallVector<Value> currentIns, currentOuts;
+  for (OpOperand &opOperand : op->getOpOperands()) {
+    Value v = opOperand.get();
+    op.isDpsInit(&opOperand) ? currentOuts.push_back(v)
+                             : currentIns.push_back(v);
+  }
+  widenGenericInsInPlace(rewriter, op, currentIns);
+  widenGenericOutsInPlace(rewriter, op, currentOuts);
+  for (auto [i, out] : llvm::enumerate(currentOuts))
+    op->getResult(i).setType(out.getType());
+}
+
 void widenSelectedOperandsInPlace(IRRewriter &rewriter, GenericOp op) {
-  bool changedOuts = false;
   for (OpOperand &opOperand : op->getOpOperands()) {
     unsigned idx = opOperand.getOperandNumber();
     auto type = dyn_cast<RankedTensorType>(opOperand.get().getType());
@@ -286,24 +304,47 @@ void widenSelectedOperandsInPlace(IRRewriter &rewriter, GenericOp op) {
           tensor::EmptyOp::create(rewriter, op.getLoc(), type.getShape(),
                                   IntegerType::get(op.getContext(), 8));
       opOperand.set(widened);
-      changedOuts = true;
     } else {
       opOperand.set(widenToByte(rewriter, opOperand.get(), op.getLoc()));
     }
   }
 
-  SmallVector<Value> currentIns, currentOuts;
-  for (OpOperand &opOperand : op->getOpOperands()) {
-    Value v = opOperand.get();
-    op.isDpsInit(&opOperand) ? currentOuts.push_back(v)
-                             : currentIns.push_back(v);
-  }
-  widenGenericInsInPlace(rewriter, op, currentIns);
-  widenGenericOutsInPlace(rewriter, op, currentOuts);
+  reconcileGenericOperandTypes(rewriter, op);
+}
 
-  if (changedOuts)
-    for (auto [i, newOut] : llvm::enumerate(currentOuts))
-      op->getResult(i).setType(newOut.getType());
+void reconcileIfResultTypes(IRRewriter &rewriter, scf::IfOp ifOp) {
+  if (!ifOp.elseBlock())
+    return;
+
+  auto thenYield = dyn_cast<scf::YieldOp>(ifOp.thenBlock()->getTerminator());
+  auto elseYield = dyn_cast<scf::YieldOp>(ifOp.elseBlock()->getTerminator());
+  if (!thenYield || !elseYield)
+    return;
+
+  for (auto [result, thenValue, elseValue] : llvm::zip(
+           ifOp.getResults(), thenYield.getResults(), elseYield.getResults())) {
+    if (thenValue.getType() != elseValue.getType()) {
+      auto thenType = dyn_cast<RankedTensorType>(thenValue.getType());
+      auto elseType = dyn_cast<RankedTensorType>(elseValue.getType());
+      if (thenType && elseType &&
+          thenType.getElementType().isInteger(1) !=
+              elseType.getElementType().isInteger(1)) {
+        scf::YieldOp narrowYield =
+            thenType.getElementType().isInteger(1) ? thenYield : elseYield;
+        rewriter.setInsertionPoint(narrowYield);
+        narrowYield.setOperand(
+            result.getResultNumber(),
+            widenToByte(rewriter,
+                        narrowYield.getOperand(result.getResultNumber()),
+                        narrowYield.getLoc()));
+        thenValue = thenYield.getOperand(result.getResultNumber());
+        elseValue = elseYield.getOperand(result.getResultNumber());
+      }
+    }
+    if (thenValue.getType() == elseValue.getType() &&
+        result.getType() != thenValue.getType())
+      result.setType(thenValue.getType());
+  }
 }
 
 void VTCMMaskWideningPass::runOnOperation() {
@@ -342,16 +383,7 @@ void VTCMMaskWideningPass::runOnOperation() {
     // unconditionally, before making any new widening decision, so every
     // consumer of a widened value stays well-formed -- not just ones this
     // pass chooses to widen further below.
-    {
-      SmallVector<Value> currentIns, currentOuts;
-      for (OpOperand &opOperand : op->getOpOperands()) {
-        Value v = opOperand.get();
-        op.isDpsInit(&opOperand) ? currentOuts.push_back(v)
-                                 : currentIns.push_back(v);
-      }
-      widenGenericInsInPlace(rewriter, op, currentIns);
-      widenGenericOutsInPlace(rewriter, op, currentOuts);
-    }
+    reconcileGenericOperandTypes(rewriter, op);
 
     // Skip generics already enclosed by a tiled scf.for annotated with
     // `tiled_generic` (e.g. produced by PromoteTiledSCFLoopToVTCMPass) --
@@ -362,6 +394,9 @@ void VTCMMaskWideningPass::runOnOperation() {
       if (isa<scf::ForOp>(parent) && parent->hasAttr("tiled_generic"))
         return WalkResult::advance();
     }
+
+    if (!userProvidedTileSizes && isTerminalElementwiseGeneric(op))
+      return WalkResult::advance();
 
     // Same query, same arguments, as the one VTCMTilingPass is about to run
     // moments later on this identical IR -- guaranteed to select the same
@@ -383,6 +418,17 @@ void VTCMMaskWideningPass::runOnOperation() {
   funcOp.walk([&](tensor::ExtractOp op) {
     IRRewriter rewriter(op.getContext());
     widenTensorExtractInPlace(rewriter, op);
+  });
+
+  funcOp.walk([&](scf::IfOp ifOp) {
+    IRRewriter rewriter(ifOp.getContext());
+    reconcileIfResultTypes(rewriter, ifOp);
+  });
+  funcOp.walk([&](GenericOp op) {
+    if (!op.hasPureTensorSemantics())
+      return;
+    IRRewriter rewriter(op.getContext());
+    reconcileGenericOperandTypes(rewriter, op);
   });
 }
 } // namespace

@@ -1,12 +1,3 @@
-//===- convert-static-alloc-to-alloca-budget.mlir -------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -static-alloc-to-alloca='max-total-alloca-size-bytes=3' | FileCheck %s
 // RUN: linalg-hexagon-opt %s -static-alloc-to-alloca='max-total-alloca-size-bytes=3' 2>&1 | FileCheck %s --check-prefix=WARN
 

@@ -13,6 +13,7 @@
 .hidden lwp_buffer
 .hidden lwp_buffer_size
 .hidden lwp_buffer_count
+.hidden lwp_max_records
 
 lwp_handler:
   { 
@@ -46,7 +47,13 @@ lwp_handler:
     r1 = memw(r1+#0)                            // Get the buffer size
   }
   {
-    p0 = cmp.gtu(r4,#200)                       // Exit if count for a given ID is greater than 200
+    r2 = add(pc,##lwp_max_records@PCREL)        // Compute the absolute address of 'lwp_max_records' via PC offset
+  }
+  {
+    r2 = memw(r2+#0)                            // Get the per-ID record cap
+  }
+  {
+    p0 = cmp.gtu(r4,r2)                         // Exit if count for a given ID exceeds the cap
     if (p0.new) jump:nt .LBB0_3
     r5 = add(pc,##lwp_buffer@PCREL)             // Compute the absolute address of 'lwp_buffer'
   }
@@ -55,7 +62,7 @@ lwp_handler:
   }
   {
     r4 = add(r3,#3)                             // Increment the offset by 3 since 3 int32 values are stored for each invocation
-    if (!cmp.gtu(r1,r4.new)) jump:t .LBB0_3     // Exit if the main lwp buffer has run out of space
+    if (cmp.gtu(r4.new,r1)) jump:t .LBB0_3      // Exit if the main lwp buffer has run out of space
   }
   {
     r5 = addasl(r5,r3,#2)                       // Get the address where the data needs to be recorded

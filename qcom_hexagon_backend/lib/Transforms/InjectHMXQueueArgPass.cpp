@@ -8,7 +8,7 @@
 //===----------------------------------------------------------------------===//
 //
 // Injects a trailing !llvm.ptr queue argument into every func.func.  The
-// argument carries the hmx.queue_arg function attribute so downstream
+// argument carries the hexkl_hmx.queue_arg function attribute so downstream
 // passes (e.g. DecomposeHexKLMatmulToDaemonPass) can locate it without
 // re-scanning the argument list.
 //
@@ -55,14 +55,14 @@ struct InjectHMXQueueArgPass
     func::FuncOp funcOp = getOperation();
 
     // Idempotent: skip if already injected.
-    if (funcOp->hasAttr("hmx.queue_arg"))
+    if (funcOp->hasAttr("hexkl_hmx.queue_arg"))
       return;
 
     auto ptrTy = LLVM::LLVMPointerType::get(funcOp.getContext());
     (void)funcOp.insertArgument(funcOp.getNumArguments(), ptrTy,
                                 DictionaryAttr::get(funcOp.getContext()),
                                 funcOp.getLoc());
-    funcOp->setAttr("hmx.queue_arg", UnitAttr::get(funcOp.getContext()));
+    funcOp->setAttr("hexkl_hmx.queue_arg", UnitAttr::get(funcOp.getContext()));
   }
 };
 

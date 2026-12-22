@@ -1,12 +1,3 @@
-//===- vectorize-small-vectors-no-mask.mlir -------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt -split-input-file %s -hexagon-vectorization | FileCheck %s
 
 // These tests exercise the "rely on the LLVM Hexagon backend" route for small

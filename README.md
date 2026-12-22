@@ -1,8 +1,7 @@
 # Hexagon-MLIR
 
-Hexagon‑MLIR is an open‑source AI compiler stack that lets you easily compile and run Triton kernels and PyTorch models on Qualcomm Hexagon Neural Processing Units (NPUs).
-
-This initiative complements our commercial toolchains by exploring an open‑source MLIR‑based compilation stack, giving developers a path to advance AI compilation capabilities through a more flexible and transparent approach.
+Hexagon-MLIR is a compiler toolchain for compiling and executing AI kernels and models on Qualcomm Hexagon Neural Processing Units (NPUs).
+It provides support for compiling `Triton` and `PyTorch` graphs.
 
 ## Table of Contents
 
@@ -14,7 +13,6 @@ This initiative complements our commercial toolchains by exploring an open‑sou
 ## Features
 - **Triton Kernel Compilation & Execution**: Compile Triton kernels and execute on Hexagon NPU targets
 - **PyTorch Model Compilation & Execution**: Compile PyTorch models and execute on Hexagon NPU targets
-- **StableHLO Model Compilation & Execution (experimental)**: Lower PyTorch models through StableHLO to Linalg and execute them on Hexagon NPU targets, see [Torch to StableHLO to Hexagon-MLIR Workflow](docs/tutorials/stablehlo.md)
 - **Performance Optimization**: Leverage Hexagon-specific features for maximum performance, including:
   - **Multi-threading**: Hexagon-optimized parallel execution of operations for improved performance
   - **Vector Processing**: Optimized code generation targeting Hexagon Vector eXtensions (HVX) units

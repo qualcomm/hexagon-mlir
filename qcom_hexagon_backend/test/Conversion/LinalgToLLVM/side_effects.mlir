@@ -1,12 +1,3 @@
-//===- side_effects.mlir --------------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -linalg-to-llvm="enable-hexkl=true" | FileCheck %s
 func.func @side_effects(%arg0: tensor<32xf32>, %arg1: memref<?xf32>, %arg2: tensor<32xi32>) {
   linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]} ins(%arg0, %arg2 : tensor<32xf32>, tensor<32xi32>) {

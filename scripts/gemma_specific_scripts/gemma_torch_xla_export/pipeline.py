@@ -1,12 +1,3 @@
-# ===- pipeline.py ---------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """High-level model loading, export, and benchmark orchestration."""
 
 from __future__ import annotations
@@ -16,6 +7,7 @@ from typing import Any
 import torch
 
 import benchmark as benchmark_utils
+import model_gemma2_2b_it as gemma2_model
 import model_gemma3_300M as gemma3_model
 import options as export_options
 import stablehlo_export
@@ -39,13 +31,17 @@ ALL_VARIANTS = (
 def load_base_models(
     args: Options,
 ) -> tuple[Any, torch.nn.Module]:
-    model_wrapper = gemma3_model.Model(
-        checkpoint_path=str(args.checkpoint_path),
-        max_prefix_len=args.context_length,
-    )
-    text_model = model_wrapper.text_model.eval()
-    force_eager_attention(text_model)
-    return model_wrapper, text_model
+    if args.model in ("gemma3_300M", "gemma2_2b_it"):
+        model_module = gemma3_model if args.model == "gemma3_300M" else gemma2_model
+        model_wrapper = model_module.Model(
+            checkpoint_path=str(args.checkpoint_path),
+            max_prefix_len=args.context_length,
+        )
+        text_model = model_wrapper.text_model.eval()
+        force_eager_attention(text_model)
+        return model_wrapper, text_model
+
+    raise ValueError(f"Unsupported model: {args.model}")
 
 
 def make_variant_models(
@@ -53,11 +49,9 @@ def make_variant_models(
     text_model: torch.nn.Module,
     variant: VariantSpec,
 ) -> tuple[torch.nn.Module, PrefillTextOnlyForward | None]:
-    if args.model == "gemma3_300M":
+    if args.model in ("gemma3_300M", "gemma2_2b_it"):
         if variant.mode != "prefill" or variant.use_kv_cache:
-            raise ValueError(
-                "Gemma3 300M embedding export supports prefill without KV cache"
-            )
+            raise ValueError(f"{args.model} export supports prefill without KV cache")
         return text_model, None
 
     if not variant.use_kv_cache:

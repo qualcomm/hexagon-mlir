@@ -279,6 +279,11 @@ void HexagonFusionPass::runOnOperation() {
 
   auto controlElemwiseFn = [&](OpOperand *operand) {
     Operation *producer = operand->get().getDefiningOp();
+    if (fusionElementwiseOnly) {
+      auto consumer = dyn_cast<linalg::GenericOp>(operand->getOwner());
+      if (!consumer || consumer.getNumLoops() != consumer.getNumParallelLoops())
+        return false;
+    }
     return linalg::areElementwiseOpsFusable(operand) &&
            (producer->hasOneUse() || fusionAllowRecompute);
   };
@@ -286,7 +291,13 @@ void HexagonFusionPass::runOnOperation() {
                                                controlElemwiseFn);
 
   linalg::ControlFusionFn fuseByExpansionControlFn =
-      [](OpOperand *fusedOperand) {
+      [&](OpOperand *fusedOperand) {
+        if (fusionElementwiseOnly) {
+          auto consumer = dyn_cast<linalg::GenericOp>(fusedOperand->getOwner());
+          if (!consumer ||
+              consumer.getNumLoops() != consumer.getNumParallelLoops())
+            return false;
+        }
         Operation *producer = fusedOperand->get().getDefiningOp();
         return producer->hasOneUse();
       };
@@ -294,7 +305,12 @@ void HexagonFusionPass::runOnOperation() {
                                                     fuseByExpansionControlFn);
 
   // We don't want multiple copies of constant created.
-  auto constantFoldControlFn = [](OpOperand *fusedOperand) {
+  auto constantFoldControlFn = [&](OpOperand *fusedOperand) {
+    if (fusionElementwiseOnly) {
+      auto consumer = dyn_cast<linalg::GenericOp>(fusedOperand->getOwner());
+      if (!consumer || consumer.getNumLoops() != consumer.getNumParallelLoops())
+        return false;
+    }
     Operation *producer = fusedOperand->get().getDefiningOp();
     return producer->hasOneUse();
   };

@@ -1,9 +1,3 @@
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 set(LINALG_HEXAGON_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -38,6 +32,7 @@ add_dependencies(HexagonBackendTableGen
   HexagonMemToLLVMConversionPassIncGen
   HexagonTPtrTableGen
   LinalgToLLVMConversionPassIncGen
+  NSPTableGen
   ShardToLLVMConversionPassIncGen
   TTXTableGen
   TmTensorTableGen
@@ -77,6 +72,9 @@ add_triton_plugin(TritonHexagon
     HexagonMemToLLVM
     HexagonMLIRLLVMToLLVMIR
     Transforms
+    HexagonNSPTransforms
+    MLIRNSP
+
     MLIRRegisterAllDialects
 
     # Hexagon runtime routines

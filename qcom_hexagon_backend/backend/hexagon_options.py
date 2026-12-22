@@ -18,12 +18,24 @@ from . import knobs
 _MC_CANONICAL = ("off", "broadcast", "allgather")
 _MC_ALIASES = {"v0": "broadcast", "v1": "allgather"}
 
+# Default size threshold (bytes) above which simpleExtendVA uses fd-backed
+# mappings.
+DEFAULT_VA_CHUNK_BYTES = 1024 * 1024
+
 # Modes each operand accepts.  Used to reject e.g. lhsMulticastMode=broadcast
 # rather than silently accepting a mode with no implementation.
 _MC_ALLOWED = {
     "rhs": ("off", "broadcast", "allgather"),
     "lhs": ("off", "allgather"),
 }
+
+
+def normalize_lwp_record_mode(mode: str) -> str:
+    mode = str(mode).strip().lower()
+    allowed = ("timestamps", "aggregate")
+    if mode not in allowed:
+        raise ValueError(f"Invalid lwpRecordMode {mode!r}; expected one of {allowed}")
+    return mode
 
 
 def normalize_multicast_mode(mode, operand: str = "rhs") -> str:
@@ -52,20 +64,6 @@ def normalize_multicast_mode(mode, operand: str = "rhs") -> str:
 def normalize_rhs_multicast_mode(mode) -> str:
     """Backwards-compatible wrapper for normalize_multicast_mode(mode, "rhs")."""
     return normalize_multicast_mode(mode, "rhs")
-
-
-def is_mlir_nsp_sharded(
-    enable_nsp_sharding: bool, nsp_sharding_semantics: bool
-) -> bool:
-    """Whether the kernel is sharded across NSPs by the MLIR compiler.
-
-    enableNSPSharding runs NSPShardPlanner/NSPLocalize in LinalgToLLVM, while
-    nspShardingSemantics makes the launcher hand each NSP a contiguous chunk
-    of the Triton grid. When both are set, the launcher's chunked grid drives
-    the sharding; only enableNSPSharding alone yields kernels that compute
-    their own shard from (threadID, coreID).
-    """
-    return enable_nsp_sharding and not nsp_sharding_semantics
 
 
 def derive_multicast_mode(lhs_mode: str, rhs_mode: str) -> str:
@@ -120,6 +118,7 @@ class HexagonOptions:
     fusion: bool = True
     fusionAllowRecompute: bool = False
     fusionDoMultiUse: bool = True
+    fusionElementwiseOnly: bool = False
 
     enableBufferization: bool = True  # Used to disable for some dma testing
     enableCollapseAddressSpace: bool = True  # lower llvm.ptr<1> if hexagonmem did not
@@ -133,6 +132,15 @@ class HexagonOptions:
         False  # relax fp32 matmul inputs to fp16 to support HexKL matmul lowering
     )
     hexKLMode: str = "micro"  # possible options "macro", "micro", "micro-daemon"
+    hmxVtcmBudgetBytes: int = 512 * 1024  # per-worker micro-daemon VTCM budget
+    hmxN32GroupLimit: int = 0  # 0 selects the largest fitting N32 output group
+    hexKLActScaleFile: str = (
+        ""  # JSON file mapping function names to activation scale factors
+    )
+    hexKLRuntimeReuseSchedule: str = (
+        ""  # Resolve by enabled HexKL mode in the pipeline.
+    )
+    hexKLRuntimeReuseVtcmBudgetBytes: int = 8 * 1024 * 1024
     enableMultiThreading: bool = (
         False  # linalg-generic based multi-threading (FormVirtualThreadsPass)
     )
@@ -143,6 +151,10 @@ class HexagonOptions:
     enableSplitReduction: bool = False  # split-reduction optimization
     enableSplitReduceGeneric: bool = False  # split-reduce-generic optimization
     enableVectorization: bool = True  # enable HVX vectorization.
+    # Skip vectorization of linalg ops with i1 tensor operands/results, which
+    # would otherwise emit <N x i1> vector stores that Hexagon cannot select.
+    disableI1Vectorization: bool = False
+    enableFlattenInnerLoops: bool = True
     enablePackedGenericVectorization: bool = (
         False  # gate HexagonVectorizePackedGeneric.
     )
@@ -173,8 +185,11 @@ class HexagonOptions:
     unrollAndJamFactor: int = 2
     enableFastExpApprox: bool = False  # math.exp -> polynomial+IEEE-bit approx
     fastExpApproxDegree: int = 3  # polynomial degree for 2^f (1..10)
+    # "polynomial" (default) or the faster, x <= 0-only "schraudolph".
+    fastExpApproxMethod: str = "polynomial"
     # erf/gelu implementation selection (see libdevice.py). True (default) picks
-    # the fast tanh-composite; False picks the accurate polynomial variant. Both
+    # the fast tanh-composite; False picks the accurate variant (erf: the eager
+    # erf polynomial; gelu: 0.5*x*(1+erf(x/sqrt2)) via that erf). Both
     # are set to False together by HEXAGON_ENABLE_ACCURACY in parse_options; the
     # trace-time behavior is driven by the same env read in libdevice.py, these
     # fields keep the option surface consistent and fold into the compile hash.
@@ -202,8 +217,27 @@ class HexagonOptions:
     # Separate out constants (dense_resource) into separate shared objects
     lowerConstantsInSeparateSharedObjects: bool = False
 
+    # Emit LLVM bitcode instead of a native object file (mirrors clang's
+    # `-flto` object output). Skips target codegen on the C++ side entirely;
+    # the final link step is expected to be LTO-aware and compile the
+    # bitcode itself.
+    emitLTOBitcode: bool = False
+
+    # Simple extendVA: replace large memref args/allocs (>= vaChunkBytes) with
+    # i32 fds and insert map_pa_to_va at first use.
+    simpleExtendVA: bool = False
+    # Size threshold in bytes above which simpleExtendVA uses fd-backed
+    # mappings (default 1 MB). Forwarded to the C++ `va-chunk-bytes` option.
+    vaChunkBytes: int = DEFAULT_VA_CHUNK_BYTES
+
     # light weight profiling using hardware instructions
+    # Backend optimization level: 3 (default) uses -O3 for the Hexagon clang
+    # (wrapper/link) step and CodeGenOptLevel::Aggressive for LLVM codegen; 0
+    # uses -O0 and CodeGenOptLevel::None to minimize compile time.
+    hexagonOptLevel: int = 3
+
     enableLWP: bool = False
+    lwpRecordMode: str = "timestamps"
 
     # Eliminate boundary_check on tt.load/tt.store when tensor_shape % block == 0.
     # ASSUMPTION: caller launches with grid[dim] = cdiv(shape[dim], block[dim]).
@@ -221,6 +255,7 @@ class HexagonOptions:
     # tt.load/tt.store: loads have their mask dropped entirely (unmasked);
     # stores are guarded by a per-program scalar in-bounds scf.if so only
     # the remainder tile pays the masked-store cost.
+    # Default: False.
     rewriteMaskedAccessToInboundsFastPath: bool = False
 
     enableBroadcastedReductionToButterfly: bool = False
@@ -234,6 +269,7 @@ class HexagonOptions:
     outlineLinalgGeneric: bool = (
         False  # outline linalg.generic into noinline funcs to reduce compile time
     )
+    maxScalarizeI1VectorSize: int = 128
 
     # By default, loops are instrumented along with the function body.
     # To turn off loop level instrumentation, set it to True.
@@ -246,19 +282,31 @@ class HexagonOptions:
     # This solely applies to execution on the standalone launcher.
     deviceCleanup: bool = True
 
+    # Enable HMX acceleration for linalg.matmul (FP16 inputs).
+    enableHMX: bool = False
+    # Cross-NSP RHS-multicast mode for the HMX matmul: "off", "broadcast", or
+    # "allgather". Requires enableHMX.
+    rhsMulticastMode: str = "off"
+    # Cross-NSP LHS-multicast mode for the HMX matmul: "off" or "allgather"
+    # only (no broadcast form -- see _MC_ALLOWED above). Requires
+    # enableHMX.
+    lhsMulticastMode: str = "off"
     # DMA masked HMX matmul operands directly from the source buffer instead
-    # of a staging copy.
+    # of a staging copy (ElideMaskedStagingPass). Requires enableHMX.
     enableElideMaskedStaging: bool = False
 
     # NSP sharding options
+    enableNSPSharding: bool = False
     shardingAllowCollectives: bool = False
-    # HVX workers per core that share the VTCM budget (0 = all of them).
-    hmxNumWorkers: int = 0
-    # Number of NSP cores available for dispatch (0 = backend default).
-    # The MLIR attribute nsp.num_cores takes precedence when present.
+    nspCount: int = 64
     nspCores: int = 0
+    nspThreads: int = 0
+    # HVX workers per core that share the VTCM budget (0 = all of them). Set
+    # from the NSP sharding grid.
+    hmxNumWorkers: int = 0
     # With HMX, shard small matmuls over fewer than nspCores cores so that each
-    # core keeps at least this many multiply-accumulates (0 = all cores).
+    # core keeps at least this many multiply-accumulates (0 = all cores). Set
+    # for MLIR-level NSP sharding.
     nspMatmulMinMacsPerCore: int = 0
 
     # deallocAfterLastUse is mutually exclusive with the standard pipeline: when
@@ -268,6 +316,9 @@ class HexagonOptions:
     deallocChunkBytes: int = 0
 
     def __post_init__(self):
+        object.__setattr__(
+            self, "lwpRecordMode", normalize_lwp_record_mode(self.lwpRecordMode)
+        )
         # Validate target_artifact
         valid_artifacts = {"ttir", "ttsharedir", "llir", "o", "so"}
         if self.target_artifact not in valid_artifacts:
@@ -275,6 +326,19 @@ class HexagonOptions:
                 f"Invalid target_artifact '{self.target_artifact}'. "
                 f"Must be one of: {', '.join(sorted(valid_artifacts))}"
             )
+        # Canonicalize the RHS-multicast mode.  Frozen dataclass -> assign via
+        # object.__setattr__.
+        object.__setattr__(
+            self,
+            "rhsMulticastMode",
+            normalize_rhs_multicast_mode(self.rhsMulticastMode),
+        )
+        # Canonicalize the LHS-multicast mode the same way.
+        object.__setattr__(
+            self,
+            "lhsMulticastMode",
+            normalize_multicast_mode(self.lhsMulticastMode, "lhs"),
+        )
 
     def hash(self):
         key = "_".join([f"{name}-{val}" for name, val in self.__dict__.items()])

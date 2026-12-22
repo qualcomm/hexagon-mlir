@@ -21,6 +21,9 @@ from triton.backends.qcom_hexagon_backend.hexagon_launcher_base import (
     MLIRHexagonWrapperGenerator,
     create_timestamped_folder,
 )
+from triton.backends.qcom_hexagon_backend.simple_fd_wrapper_generator import (
+    SimpleFdWrapperGenerator,
+)
 from triton.backends.qcom_hexagon_backend.utils import (
     parse_return_types,
     profile_inputs,
@@ -43,6 +46,7 @@ class StableHLOHexagonLauncher(HexagonLauncherBase):
         cleanup_device_post_exec: bool = True,
         compile_only: bool = False,
         kernel_run_id: str | None = None,
+        reuse_device_dir: bool = False,
     ) -> list[Tensor] | None:
         """Link a prebuilt object using MLIR metadata only for its return types."""
         if options is None:
@@ -53,10 +57,12 @@ class StableHLOHexagonLauncher(HexagonLauncherBase):
         hexec = HexagonExecutor(
             kernel_run_id=run_id,
             enable_lwp=options["enableLWP"],
+            opt_level=int(options.get("hexagonOptLevel", 3)),
             enable_etm=enable_etm,
             enable_hexkl=options["enableHexKL"],
             cleanup_device_post_exec=cleanup_device_post_exec,
             compile_only=compile_only,
+            reuse_device_dir=reuse_device_dir,
         )
 
         context = ir.context()
@@ -75,7 +81,12 @@ class StableHLOHexagonLauncher(HexagonLauncherBase):
         if func_name == "main":
             self.rename_kernel_main_symbol(obj_dst_path, hexec)
 
-        wrapper_generator = MLIRHexagonWrapperGenerator(
+        wrapper_cls = (
+            SimpleFdWrapperGenerator
+            if options.get("simpleExtendVA") in (True, "True")
+            else MLIRHexagonWrapperGenerator
+        )
+        wrapper_generator = wrapper_cls(
             profile_inputs(inputs, rank_zero_tensors_as_scalars=False),
             iterations,
             func_name_with_ciface,
@@ -92,7 +103,16 @@ class StableHLOHexagonLauncher(HexagonLauncherBase):
         print(f"==> Generated cpp wrapper: {cpp_wrapper_path}", flush=True)
 
         start_time = time.time()
-        so_path = hexec.generate_shared_object(cpp_wrapper_path, obj_dst_path, [])
+        outlined = options.get("outlineLinalgGeneric") in (True, "True")
+        so_path = hexec.generate_shared_object(
+            cpp_wrapper_path,
+            obj_dst_path,
+            [],
+            # Outlined models have thousands of args and sections: keep the
+            # thin wrapper unoptimized and group sections for branch reach.
+            wrapper_opt_level="-O0",
+            sort_sections=outlined,
+        )
         print(
             f"obj->so (with wrapper) took {time.time() - start_time:.3f}s  (-> {so_path})",
             flush=True,
@@ -109,9 +129,3 @@ class StableHLOHexagonLauncher(HexagonLauncherBase):
             [so_path],
             wrapper_generator,
         )
-
-    @staticmethod
-    def get_output_tensor_path_count(
-        wrapper_generator: HexagonWrapperGenerator,
-    ) -> int:
-        return sum(1 for output in wrapper_generator.output_profs if output.rank)

@@ -17,6 +17,9 @@ from triton.backends.qcom_hexagon_backend.compiler import (
     HexagonOptions,
 )
 from triton.backends.qcom_hexagon_backend.hexagon_executor import HexagonExecutor
+from triton.backends.qcom_hexagon_backend.hexagon_options import (
+    normalize_lwp_record_mode,
+)
 from triton.backends.qcom_hexagon_backend.hexagon_launcher_base import (
     HexagonLauncherBase,
     HexagonWrapperGenerator,
@@ -42,6 +45,9 @@ class TorchMLIRHexagonLauncher(HexagonLauncherBase):
     def mlir_to_obj(self, mlir_mod: ir.module, options: dict) -> list[bytes]:
         # Must cast options to strings before passing to backend
         options = {k: str(v) for k, v in options.items()}
+        options["lwpRecordMode"] = normalize_lwp_record_mode(
+            options.get("lwpRecordMode", "timestamps")
+        )
         modules_compiled_as_bytes = qcom_hexagon_backend.translate_linalg_to_obj(
             mlir_mod, options
         )
@@ -185,6 +191,10 @@ class TorchMLIRHexagonLauncher(HexagonLauncherBase):
     ) -> list[Tensor]:
         if options is None:
             options = HexagonOptions().__dict__
+        options = dict(options)
+        options["lwpRecordMode"] = normalize_lwp_record_mode(
+            options.get("lwpRecordMode", "timestamps")
+        )
 
         local_dir_path = create_timestamped_folder(func_name, base_dir_for_artifacts)
         kernel_run_id = local_dir_path.name
@@ -193,6 +203,8 @@ class TorchMLIRHexagonLauncher(HexagonLauncherBase):
         hexec = HexagonExecutor(
             kernel_run_id=kernel_run_id,
             enable_lwp=options["enableLWP"],
+            lwp_record_mode=options["lwpRecordMode"],
+            opt_level=int(options.get("hexagonOptLevel", 3)),
             enable_etm=enable_etm,
             enable_hexkl=options["enableHexKL"],
             cleanup_device_post_exec=cleanup_device_post_exec,
@@ -230,8 +242,3 @@ class TorchMLIRHexagonLauncher(HexagonLauncherBase):
             wrapper_generator,
         )
         return results
-
-    @staticmethod
-    def get_output_tensor_path_count(wrapper_generator: HexagonWrapperGenerator):
-        """Returns number of output paths by checking rank (dim)"""
-        return sum([1 for out in wrapper_generator.output_profs if out.rank])

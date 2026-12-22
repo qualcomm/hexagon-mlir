@@ -30,10 +30,10 @@ import pytest
 RE_NODEID = re.compile(r"^(?P<file>[^:]+)::(?P<function>\w+)(\[(?P<params>.+?)\])?")
 
 # Number of cores for this execution
-C: int = int(os.environ.get("NUM_CORES", "1"))
+C: int = 1
 
 # Number of threads for this execution
-T: int = int(os.environ.get("NUM_THREADS", "1"))
+T: int = 1
 
 # Tests that are prefixed with key are marked with value
 PREFIX_MARKERS = {
@@ -129,7 +129,6 @@ def pytest_configure(config):
     """Add target plugin if the flag is set."""
     config.addinivalue_line("markers", "dsp: test is targetted on DSP platform.")
     config.addinivalue_line("markers", "block: test uses triton block pointer.")
-    config.addinivalue_line("markers", "hmx: test uses HMX instructions.")
     config.addinivalue_line("markers", "model: tests a full model.")
 
     # PyTorch-related markers

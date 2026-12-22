@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-
-# ===- driver.py -----------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
-"""Export a fixed-shape Gemma4 text forward pass to StableHLO and Linalg.
+"""Export a fixed-shape Gemma text forward pass to StableHLO and Linalg.
 Also supports benchmarking StableHLO launcher execution vs. baseline torch
 To see supported options, run:
   python scripts/gemma_specific_scripts/gemma_torch_xla_export/driver.py --help

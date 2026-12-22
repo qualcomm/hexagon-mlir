@@ -374,37 +374,3 @@ def test_argmax(dim):
     reference = torch.argmax(x, dim=dim)
 
     assert torch.equal(output, reference)
-
-
-def benchmark():
-    import time
-
-    x = torch.randn(1024, 4096)
-
-    print(f"\nTest 4 - Benchmarking (1024, 4096):")
-
-    # Warmup
-    for _ in range(1):
-        _ = argmax_triton_optimized(x, dim=-1)
-        _ = torch.argmax(x, dim=-1)
-
-    # Benchmark Triton
-    start = time.time()
-    for _ in range(1):
-        result_triton = argmax_triton_optimized(x, dim=-1)
-    triton_time = (time.time() - start) / 100
-
-    # Benchmark PyTorch
-    start = time.time()
-    for _ in range(100):
-        result_torch = torch.argmax(x, dim=-1)
-    torch_time = (time.time() - start) / 100
-
-    print(f"Triton time: {triton_time * 1000:.3f} ms")
-    print(f"PyTorch time: {torch_time * 1000:.3f} ms")
-    print(f"Speedup: {torch_time / triton_time:.2f}x")
-    print(f"Results match: {torch.equal(result_triton, result_torch)}")
-
-
-if __name__ == "__main__":
-    benchmark()

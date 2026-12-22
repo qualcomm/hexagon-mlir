@@ -1,12 +1,3 @@
-//===- hoist_partial_fill.mlir --------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -hexagon-hoist-loop-invariant-alloc -canonicalize | FileCheck %s
 
 // Tests for HoistPartialFillPattern.  When a `linalg.fill ins(%cst) outs(%alloc)`

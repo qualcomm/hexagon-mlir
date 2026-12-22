@@ -1,12 +1,3 @@
-//===- lower-shard-all_slice-flattened-2D-grid.mlir -----------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -shard-to-llvm | FileCheck %s
 
 // Test: shard.all_slice with grid_axes = [0, 1] lowers to

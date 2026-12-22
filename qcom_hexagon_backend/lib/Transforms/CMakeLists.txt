@@ -1,9 +1,3 @@
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-
 add_mlir_library(Transforms
   DoubleBufferGenericS1.cpp
   DoubleBufferGenericS2.cpp
@@ -22,16 +16,20 @@ add_mlir_library(Transforms
   GeneralizePass.cpp
   ReplaceWithLibraryCallsPass.cpp
   VectorLoweringPass.cpp
+  ScalarizeByteBackedI1TransfersPass.cpp
   DecomposeTensorConcatPass.cpp
   MatmulToConvPass.cpp
   RelaxFP32MatmulToFP16Pass.cpp
   MatmulToHexKLPass.cpp
+  PrepareHexKLPrepackedInputsPass.cpp
+  RejectPrepackedWHInputsPass.cpp
   CopyCanonicalizationPass.cpp
   CopyCanonicalizationAllocPatterns.cpp
   HoistLoopInvariantAllocPass.cpp
   MaterializeStridedLoadsPass.cpp
   DecomposeHexKLMatmulPass.cpp
   DecomposeHexKLMatmulToDaemonPass.cpp
+  ElideTiledInputStaging.cpp
   InjectHMXThreadIdArgPass.cpp
   InjectHMXVtcmBaseArgPass.cpp
   InjectHMXQueueArgPass.cpp
@@ -69,7 +67,12 @@ add_mlir_library(Transforms
   FoldPackUnpackConstantsPass.cpp
   EliminateRedundantUnpackPackPass.cpp
   OutlineLinalgGenericPass.cpp
+  HexagonSimpleExtendVAPass.cpp
   HexagonDeallocAfterLastUsePass.cpp
+  DisableI1VectorizationPass.cpp
+  HexagonInjectProgressPrintsPass.cpp
+  HexagonPrintArgPointersPass.cpp
+  HexagonInjectMemrefPrintPass.cpp
   DivToMulOptimizationPass.cpp
   SCFLoopUnrollPass.cpp
   HexagonUnrollAndJamPass.cpp
@@ -89,6 +92,7 @@ add_mlir_library(Transforms
 
 
   LINK_LIBS PUBLIC
+  HexagonCommon
   MLIRAnalysis
   MLIRArithDialect
   MLIRBufferizationTransforms
@@ -96,6 +100,7 @@ add_mlir_library(Transforms
   MLIRDialectUtils
   MLIRIR
   MLIRLinalgDialect
+  MLIRLinalgTransforms
   MLIRLLVMDialect
   MLIRMathDialect
   MLIRMemRefDialect
@@ -105,6 +110,9 @@ add_mlir_library(Transforms
   MLIRSCFUtils
   MLIRShardDialect
   MLIRTensorDialect
+  MLIRTensorTilingInterfaceImpl
+  MLIRTensorTransforms
+  MLIRTensorUtils
   MLIRTransforms
   MLIRMathTransforms
   MLIRSupport

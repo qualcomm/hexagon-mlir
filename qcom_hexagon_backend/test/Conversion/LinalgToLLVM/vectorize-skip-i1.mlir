@@ -1,12 +1,3 @@
-//===- vectorize-skip-i1.mlir ---------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt -split-input-file %s -hexagon-vectorization | FileCheck %s
 
 #map = affine_map<(d0) -> (d0)>

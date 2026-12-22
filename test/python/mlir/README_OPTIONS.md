@@ -140,6 +140,23 @@ All options from `HexagonOptions` class can be set. Here are the most commonly u
 ### String Options
 
 - `tileSizes`: Override tile sizes (e.g., "64,64")
+- `lwpRecordMode`: LWP recording mode, `timestamps` (default) or `aggregate`.
+  `enableLWP` remains the independent boolean profiling switch. Existing callers
+  that omit `lwpRecordMode` retain timestamp recording. Aggregate mode accumulates
+  inclusive cycles and completed invocation counts per region ID, independently
+  of caller context. It supports the existing single-worker LWP execution model.
+  Its JSON uses `aggregate_cycles_v1`. Postprocessing reports inclusive totals,
+  completed invocation counts, and average cycles per invocation. Each region
+  also records the unique immediate parent IDs observed on completed invocations.
+  The CSV lists them in the `parent-id` column as a sorted, comma-separated value.
+  Older aggregate captures without parent information remain supported and show
+  `-` in that column. Per-parent timings and exclusive timings remain unavailable.
+  Parent tracking uses a fixed 125 KiB bitset for the current 1,000-region capacity;
+  repeated invocations do not add entries. Timestamp CSV uses the same parent-list
+  format.
+
+  Existing timing columns are retained for compatibility; `inclusive_pcycles`
+  equals `pcycles`, while `exclusive_pcycles` remains unavailable (`-`).
 
 ## Option Value Types
 

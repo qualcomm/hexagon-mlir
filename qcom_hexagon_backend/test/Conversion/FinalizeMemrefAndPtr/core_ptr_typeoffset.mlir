@@ -1,12 +1,3 @@
-//===- core_ptr_typeoffset.mlir -------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -split-input-file -pass-pipeline='builtin.module(finalize-memref-and-core-ptr-to-llvm-conversion{enable-collapse-address-space=false})' | FileCheck %s
 
 // ptr.type_offset lowers to an arith.constant equal to sizeof(elementType).

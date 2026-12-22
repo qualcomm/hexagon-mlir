@@ -1,9 +1,3 @@
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-
 cmake_minimum_required(VERSION 3.18)
 project(hexagon_runtime_test)
 
@@ -19,6 +13,11 @@ set(HEXAGON_RUNTIME_TEST_SRCS
     test/UserDMA2DTests.cpp
     test/HexagonBufferAliasTests.cpp
 )
+
+if(HEXAGON_RUNTIME_SRC_STR MATCHES "HVXLayoutTransformFunctions.cpp")
+    list(APPEND HEXAGON_RUNTIME_TEST_SRCS test/HMXWeightLayoutTests.cpp)
+    list(APPEND HEXAGON_RUNTIME_TEST_SRCS test/HMXF16OutputTests.cpp)
+endif()
 
 # Convert the files back to list
 string(REPLACE " " ";" HEXAGON_RUNTIME_SRC "${HEXAGON_RUNTIME_SRC_STR}")

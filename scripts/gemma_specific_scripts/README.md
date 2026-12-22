@@ -36,8 +36,14 @@ settings: `-enable-local-pull-up=false`, `-hexagon-insert=false`,
 `-disable-hexagon-amodeopt`. It is disabled by default as its effects on execution
 performancer and correctness are not well-studied.
 
-Gemma dependencies are also required. Download the model checkpoint directories
-and pass them via `--checkpoint-path`.
+Gemma dependencies are also required. Example full model paths are:
+
+```text
+/path/to/gemma_300M/deps
+/path/to/gemma_2B/deps
+```
+
+TODO: Move these model dependency directories to a permanent CI location.
 
 The Gemma root normally contains:
 
@@ -77,6 +83,48 @@ The driver writes the shared options used by compilation and execution to
 ```bash
 python scripts/gemma_specific_scripts/run_gemma.py --help
 ```
+
+## INTERNAL: Gemma 2B with HexKL prepacking
+
+The shared model directory must contain matching `forward.meta` in addition
+to the model, weights, weight metadata, and tokenizer. Prepacking selects
+weights and prepares the IR automatically; do not substitute a separately
+packed or scaled linalg file.
+
+Run from the repository root after standard setup. Set `ANDROID_HOST` and
+`ANDROID_SERIAL` for your device before execution. This example compiles
+without a device:
+
+```bash
+python scripts/gemma_specific_scripts/run_gemma.py \
+  --gemma-root /path/to/gemma_2B/deps \
+  --out-dir /tmp/gemma_2b_prepacked \
+  --prepack-dir /tmp/gemma_2b_prepacked/weights \
+  --dump-ir --enable-hexkl --hexkl-mode micro \
+  --relax-fp32-matmul-to-fp16 --prepack-weights \
+  --hexkl-runtime-reuse-schedule whole-a-single-strip \
+  --hexkl-runtime-reuse-vtcm-budget-bytes 8384512 \
+  --hexkl-act-scale-file /path/to/gemma_2B/deps/hexkl_scales_2.json \
+  --simple-extend-va --chunk-bytes 1048576 \
+  --va-min-size-for-fd 1048576 --ribbon-stack 16777216 \
+  --no-quick-compile --skip-run
+```
+
+The output location must have space for the replacement archive and compiler
+outputs. Use `--prepack-dir` to select a persistent cache instead of `/tmp`.
+To execute the saved object, keep the same options and output directory,
+remove `--skip-run`, and add `--skip-compile`.
+
+The scales file is a calibration artifact. The runner neither
+generates it nor remaps its keys. `compute_hexkl_scales.py` can generate it
+from an x86 run with the print_io plugin; see
+[print_io_plugin/README.md](print_io_plugin/README.md#generating-hexkl-activation-scales). Its function names must match the current
+outlining pipeline. A missing key uses scale 1. The explicit VA, chunk,
+stack, and VTCM settings above are separate from prepacking; do not assume
+that prepacking selects them. Successful execution does not prove numerical
+accuracy.
+
+See [the compiler and storage flow](../../docs/hexkl-runtime-reuse/README.md).
 
 ## Debug features
 
@@ -322,8 +370,8 @@ python scripts/gemma_specific_scripts/run_gemma.py \
 
 This appends one row to
 `SHARED_SUMMARY_DIR/<model>_runs.csv`, where `SHARED_SUMMARY_DIR` is the
-shared record path configured in `record_perf.py`:
-the directory set by `GEMMA_PERF_SUMMARY_DIR` (defaults to `record_snapshot_perf` in the current directory).
+shared record directory given by the `RECORD_PERF_SUMMARY_DIR` environment
+variable.
 It writes `<model>_kernels_<timestamp>.csv` to `--out-dir`.
 
 Appending checks that the existing file's header matches the current summary

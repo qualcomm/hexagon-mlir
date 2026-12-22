@@ -15,48 +15,11 @@ This tutorial covers the `gemma3_300M` selection: an embedding model (not a
 causal language model) whose export produces a 768-dimensional embedding after
 masked mean pooling, two dense projection layers, and L2 normalization.
 
-## 1. Build Hexagon-MLIR
+## Before you start
 
-Follow the instructions in [docs/user-guide.md](../user-guide.md) from
-**System Packages** through the **Script-based Build** section, up to and including:
+Complete [StableHLO setup](setup.md).
 
-```bash
-source scripts/set_local_env.sh
-bash ./scripts/build_hexagon_mlir.sh
-```
-
-Set the environment variables for your local device.
-
-```bash
-export ANDROID_HOST="<ANDROID_HOST returned by acquire>"
-export ANDROID_SERIAL="<ANDROID_SERIAL returned by acquire>"
-```
-
-## 2. PyTorch->StableHLO->Linalg Dependencies
-
-This workflow requires Python 3.12 or newer to generate linalg
-from pytorch through StableHLO, even though the `mlir-env`
-environment that the `build_hexagon_mlir.sh` creates is in
-Python 3.11. The final compilation and execution step of
-the Linalg will be using `mlir-env` while this flow uses
-stablehhlo-env.
-
-```bash
-conda deactivate # deactivate the main env created by the user guide
-conda create -n stablehlo-env python=3.12
-conda activate stablehlo-env
-export WORK_DIR="$HEXAGON_MLIR_ROOT/work"
-mkdir -p "$WORK_DIR"
-
-pip install -r "$HEXAGON_MLIR_ROOT/ci/stablehlo-requirements-pub.txt"
-
-# If importing torch_xla reports that libpython3.12.so cannot be found, add the
-# active Python installation's lib directory to LD_LIBRARY_PATH.
-PYTHON_LIBDIR=$(python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'), end='')")
-export LD_LIBRARY_PATH="${PYTHON_LIBDIR}:${LD_LIBRARY_PATH}"
-```
-
-## 3. Gemma3 300M Embedding Model
+## Gemma3 300M Embedding Model
 
 Download the Gemma3 300M checkpoint via the Hugging Face API to `$HEXAGON_MLIR_ROOT/gemma3_300M`
 
@@ -75,7 +38,8 @@ prefix from `config_sentence_transformers.json` itself.
 
 ```bash
 export GEMMA3_CHECKPOINT="$HEXAGON_MLIR_ROOT/gemma3_300M"
-# Setup work directory where produced linalg model (OUTPUT) is dropped as well as (RUN) directory where linalg->hexagon obj is dropped in addition to execution results
+# Set up work directory where produced linalg model (OUTPUT) is dropped as well as (RUN) directory where linalg->hexagon obj is dropped in addition to execution results
+export WORK_DIR="$PWD/work"
 export GEMMA3_OUT="$WORK_DIR/output_gemma3_300M"
 export GEMMA3_RUN="$WORK_DIR/run_gemma3_300M"
 export GEMMA3_PROMPTS='task: search result | query: What is the capital of France?,task: search result | query: What is the capital of Italy?'
@@ -97,8 +61,6 @@ python "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/gemma_torch_xla_export
   --weights "$GEMMA3_OUT/weights.safetensors" \
   --weights-metadata "$GEMMA3_OUT/weights_metadata.json"
 
-conda deactivate # hexagon-mlir python env and version (3.11) are different than pytorch->stablehlo->linalg generation env
-source $HEXAGON_MLIR_ROOT/../mlir-env/bin/activate # environment created during Hexagon-MLIR build when build_hexagon_mlir.sh was run
 python "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/run_gemma.py" \
   --linalg "$GEMMA3_OUT/linalg.mlir" \
   --weights "$GEMMA3_OUT/weights.safetensors" \
@@ -134,7 +96,111 @@ python "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/run_gemma.py" \
   --enable-multi-threading
 ```
 
-## 4. How HVX and HMX Are Used
+## 4. Large Model Support and Demo on Gemma2 2B LLM
+
+The goal of this section is to describe the features needed to run large
+language models at the edge with the StableHLO flow, using Gemma2 2B
+(`gemma2_2b_it`) as the demo. Unlike the 300M embedding model above, this is a
+causal language model with billions of weights, so it needs address-space
+remapping, weight prepacking, matmul reuse scheduling, and multithreading to
+compile and run well.
+
+### Export Gemma2 2B to Linalg
+
+The export steps are identical to the Gemma3 300M ones above apart from the
+model name and paths, so they are wrapped in a small shell function. Download
+the checkpoint first (`hf download google/gemma-2-2b-it --local-dir "$HEXAGON_MLIR_ROOT/gemma-2-2b-it"`;
+the model is gated, see the note above).
+
+```bash
+export_gemma_to_linalg() { # <model> <checkpoint> <out-dir>
+  python "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/gemma_torch_xla_export/driver.py" \
+    --model "$1" --checkpoint-path "$2" --output-dir "$3" \
+    --mode prefill --no-kv-cache --context-length 128 --batch-size 2 \
+    --prompt "What is the capital of France?"
+  python "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/gemma_torch_xla_export/make_weights_safetensors.py" \
+    --data-dir "$3/data" \
+    --forward-meta "$3/functions/forward.meta" \
+    --weights "$3/weights.safetensors" \
+    --weights-metadata "$3/weights_metadata.json"
+}
+
+export GEMMA2_CHECKPOINT="$HEXAGON_MLIR_ROOT/gemma-2-2b-it"
+export GEMMA2_OUT="$WORK_DIR/output_gemma_2_2b_it"
+export GEMMA2_RUN="$WORK_DIR/run_gemma_2_2b_it"
+export_gemma_to_linalg gemma2_2b_it "$GEMMA2_CHECKPOINT" "$GEMMA2_OUT"
+```
+
+### Compile and run on device
+
+```bash
+export SIMPLE_EXTEND_VA=True
+export HEXAGON_OUTLINE_LINALG_GENERIC=1
+
+RUN_GEMMA_ARGS=(
+  --gemma-root "$GEMMA2_OUT"
+  --linalg "$GEMMA2_OUT/linalg.mlir"
+  --weights "$GEMMA2_OUT/weights.safetensors"
+  --metadata "$GEMMA2_OUT/weights_metadata.json"
+  --tokenizer-dir "$GEMMA2_CHECKPOINT"
+  --out-dir "$GEMMA2_RUN"
+  --simple-extend-va
+  --disable-i1-vectorization
+  --enable-multi-threading
+  --num-threads 6
+  --fusion-elementwise-only
+  --chunk-bytes 1048576
+  --va-min-size-for-fd 1048576
+  --enable-hexkl
+  --hexkl-mode micro
+  --relax-fp32-matmul-to-fp16
+  --prepack-weights
+  --prepack-dir "$GEMMA2_RUN/weights"
+  --hexkl-runtime-reuse-schedule whole-a-single-strip
+  --hexkl-runtime-reuse-vtcm-budget-bytes 8384512
+)
+
+python "$HEXAGON_MLIR_ROOT/scripts/gemma_specific_scripts/run_gemma.py" "${RUN_GEMMA_ARGS[@]}"
+```
+
+This command uses many flags, explained in the sections below. The key ones are:
+- **Address space:** `--simple-extend-va` and `--va-min-size-for-fd` support models larger than the DSP's 32-bit address space by remapping buffers.
+- **Matmul performance:** `--prepack-weights` and the `--hexkl-runtime-reuse-*` flags.
+- **Accuracy:** `--relax-fp32-matmul-to-fp16` and, when needed, `--hexkl-act-scale-file`.
+
+### Large address space: `--simple-extend-va` and `--va-min-size-for-fd`
+
+The DSP has a 32-bit virtual address space, which a multi-gigabyte model
+exceeds. `--simple-extend-va` (with `SIMPLE_EXTEND_VA=True`) enables a simple
+file-descriptor-based path that maps large buffers into the DSP address space
+on demand. `--va-min-size-for-fd` sets the minimum buffer size (default 1 MB)
+that uses this fd-based path; smaller buffers are passed normally.
+`--chunk-bytes` sets the VA/vMem chunk size used at compile and run time.
+
+### Multithreading: `--enable-multi-threading` and `--num-threads`
+
+`--enable-multi-threading` splits `linalg.generic` kernels (the non-matmul ops
+such as element-wise ops, reductions, and normalizations) across hardware
+threads, accelerating them. `--num-threads` sets the thread count.
+
+### Compile-time options
+
+`--fusion-elementwise-only` restricts fusion to element-wise ops,
+`--disable-i1-vectorization` skips vectorizing ops with `i1` operands (which
+Hexagon cannot select as `<N x i1>` stores), and `HEXAGON_OUTLINE_LINALG_GENERIC=1`
+outlines each `linalg.generic` into its own function to reduce object-generation time.
+
+### HexKL: `--enable-hexkl` and related flags
+
+`--enable-hexkl` lowers matmuls to HexKL (the HMX matrix-multiply kernel
+library) and links it in. The related flags are:
+
+- `--hexkl-mode micro` selects the HexKL runtime mode (`micro`, `macro`, or `micro-daemon`).
+- `--relax-fp32-matmul-to-fp16` relaxes FP32 matmul inputs to FP16, since HMX only computes in FP16, Int16, and Int8. This trades some precision for HMX acceleration. It is sometimes not enough: if the dynamic range of a matmul's weights and activations is too large for FP16, the results overflow or lose accuracy. In that case, the HexKL activation-scale feature (`--hexkl-act-scale-file`) is needed; see [Generating HexKL scales](hexkl_scales.md). Gemma2 2B does not need it, but some large models do.
+- `--prepack-weights` and `--prepack-dir` rearrange weights ahead of time into the layout the HMX matmul consumes, so no repacking happens at run time. The packed weights are stored in `--prepack-dir`.
+- `--hexkl-runtime-reuse-schedule` (`legacy`, `whole-a-single-strip`, `whole-a-grouped-panels`) chooses how matmul operands are reused in VTCM across tiles, and `--hexkl-runtime-reuse-vtcm-budget-bytes` caps the per-matmul VTCM used for that reuse (it is not the device capacity).
+
+## 5. How HVX and HMX Are Used
 
 The compiler maps every op in the model to one of three execution paths:
 HVX vector instructions (most ops), HVX runtime library calls (transcendentals),
@@ -274,7 +340,7 @@ engine inside the DSP core.
 | `math.rsqrt` scalar residual | `linalg.map { math.rsqrt } ins(tensor<2x128x1xf32>)` | `@qhmath_rsqrt_f` (Hexagon SDK scalar math) |
 | `linalg.matmul` with `--enable-hexkl` | `hexkl.matmul ins(tensor<256x768xf16>, tensor<768x768xf16>)` | HMX micro API: `acc_clear` → `rm_to_wh` → `mm` → `acc_read` |
 
-## 5. Outputs
+## Outputs
 
 The export directory contains `stablehlo.mlir`, `linalg.mlir`,
 `functions/forward.meta`, exported parameter arrays under `data/`, and constants

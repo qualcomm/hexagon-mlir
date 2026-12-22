@@ -1,0 +1,3 @@
+Location 10 corresponds to ID 1 | Collected ops: func.func @root
+Location 20 corresponds to ID 2 | Collected ops: scf.for
+Location 40 corresponds to ID 4 | Collected ops: vector.store

@@ -1,12 +1,3 @@
-//===- form-composite-virtual-threads.mlir --------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -pass-pipeline='builtin.module(func.func(form-composite-virtual-threads{preferred-num-threads=4}), canonicalize)' | FileCheck %s
 
 // Test that FormCompositeVirtualThreadsPass tiles composite ops into scf.forall

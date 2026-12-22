@@ -1,14 +1,5 @@
 #!/usr/bin/env python
 
-# ===- tracetool.py --------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 import shlex
 import sys
 from pathlib import Path

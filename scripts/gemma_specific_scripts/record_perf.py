@@ -1,12 +1,3 @@
-# ===- record_perf.py ------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """Save one Gemma performance snapshot requested by ``--record-perf`` or
 ``--record-perf-dir``.
 
@@ -75,9 +66,9 @@ _PROGRESS_RE = re.compile(r"\[progress\]\s+(\S+)\s+dt=(\d+)us")
 _PERF_RE = re.compile(r"Perf:\s*([0-9.]+)")
 _PERF_UNITS_RE = re.compile(r"Units:\s*(\w+)")
 
-SHARED_SUMMARY_DIR = Path(
-    os.environ.get("GEMMA_PERF_SUMMARY_DIR", "record_snapshot_perf")
-)
+# Shared directory for the appended run summary CSV; set RECORD_PERF_SUMMARY_DIR.
+_SHARED_SUMMARY_ENV = os.environ.get("RECORD_PERF_SUMMARY_DIR")
+SHARED_SUMMARY_DIR = Path(_SHARED_SUMMARY_ENV) if _SHARED_SUMMARY_ENV else None
 KERNEL_FIELDS = [
     "seq",
     "symbol",
@@ -590,6 +581,11 @@ def record_run(
     }
 
     if csv_dir is None:
+        if SHARED_SUMMARY_DIR is None:
+            raise RuntimeError(
+                "Set RECORD_PERF_SUMMARY_DIR to the shared summary directory "
+                "(or pass a csv directory) to record a run summary."
+            )
         summary_path = SHARED_SUMMARY_DIR / f"{model_name}_runs.csv"
         write_summary_csv(summary_path, row, append=True)
     else:

@@ -110,14 +110,14 @@ The Hexagon HVX units are optimized for:
 Set the environment variable:
 Use `find . -name triton-shared-opt` to locate path (below is just an example), and export it.
 ```bash
-export TRITON_SHARED_OPT_PATH=$TRITON_ROOT/build/cmake.linux-x86_64-cpython-3.11/third_party/triton_shared/tools/triton-shared-opt/triton-shared-opt
+export TRITON_SHARED_OPT_PATH=$TRITON_ROOT/build/cmake.linux-x86_64-cpython-3.12/third_party/triton_shared/tools/triton-shared-opt/triton-shared-opt
 ```
 
 ### "linalg-hexagon-opt not found" error
 
 Ensure the binary is in your PATH:
 ```bash
-export PATH=$TRITON_ROOT/build/cmake.linux-x86_64-cpython-3.11/third_party/qcom_hexagon_backend/bin/:$PATH
+export PATH=$TRITON_ROOT/build/cmake.linux-x86_64-cpython-3.12/third_party/qcom_hexagon_backend/bin/:$PATH
 ```
 
 ### Device connection issues

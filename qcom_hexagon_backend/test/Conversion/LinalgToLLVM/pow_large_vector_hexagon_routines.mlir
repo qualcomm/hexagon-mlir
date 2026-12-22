@@ -1,12 +1,3 @@
-//===- pow_large_vector_hexagon_routines.mlir -----------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -pass-pipeline='builtin.module(llvm-intr-to-hexagon-routines)' | FileCheck %s
 
 // CHECK-LABEL: llvm.func @_hexagon_runtime_pow__vf(vector<32xi32>, vector<32xi32>) -> vector<32xi32>

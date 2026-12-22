@@ -1,12 +1,3 @@
-# ===- forward.py ----------------------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """Text-only Gemma forward pass wrappers"""
 
 from __future__ import annotations
@@ -36,7 +27,7 @@ class TextOnlyForward(torch.nn.Module):
 
     def __init__(self, model: torch.nn.Module):
         super().__init__()
-        # Gemma4ForConditionalGeneration contains multimodal placeholder handling
+        # ForConditionalGeneration models contain multimodal placeholder handling
         # even for text-only inputs. Use its already-loaded text stack directly so
         # export does not capture data-dependent image/audio branches.
         self.language_model = model.model.language_model

@@ -11,19 +11,14 @@
   - [Python Setup](#python-setup)
   - [Set Hexagon architecture](#set-hexagon-architecture)
 - [Building Hexagon-MLIR Compiler](#building-hexagon-mlir-compiler)
-    - [Clone Repository](#clone-repository)
-    - [Script-based Build](#script-based-build)
-    - [Overview of the Manual Setup](#overview-of-the-manual-setup)
-        - [Required Environment Variables](#required-environment-variables)
-        - [Installing Required Components](#installing-required-components)
-            - [Triton and Triton_Shared](#Triton-and-Triton_Shared)
-            - [Hexagon SDK](#hexagon-sdk)
-            - [Hexagon Tools](#hexagon-tools)
-            - [Hexagon Kernel Library (HexKL)](#hexagon-kernel-library-hexkl)
-            - [Download the clang toolchain](#download-the-clang-toolchain)
-        - [Building LLVM for Triton](#building-llvm-for-triton)
-        - [Creating a Python Environment](#creating-a-python-environment)
-        - [Building Triton Locally](#building-triton-locally)
+  - [Clone Repository](#clone-repository)
+  - [Software Dependencies](#software-dependencies)
+    - [Install Python Packages](#install-python-packages)
+    - [Install Hexagon SDK and Tools](#install-hexagon-sdk-and-tools)
+    - [Build Verified LLVM](#build-verified-llvm)
+    - [Setup Host Toolchain LLVM](#setup-host-toolchain-llvm)
+    - [Build Hexagon-MLIR](#build-hexagon-mlir)
+    - [Set Environment Variables for Testing](#set-environment-variables-for-testing)
 - [Verify the Setup](#verify-the-setup)
   - [Step 1: Verify Build Tools](#step-1-verify-build-tools)
   - [Step 2: Run LIT Tests](#step-2-run-lit-tests)
@@ -40,11 +35,9 @@ This user guide provides instructions for setting up and installing Qualcomm Hex
 ## Prerequisites
 ### System Requirements
 - **Operating System**: Ubuntu 22.04 (recommended)
-- **Python Version**: Python 3.11 (recommended)
-- **Hardware**: Qualcomm Hexagon NPU (tested architectures - v73, v75, v79, v81)
+- **Python Version**: Python >=3.12 (required)
+- **Hardware**: Qualcomm Hexagon NPU (tested architectures - v73, v75, v79)
 - **Device Access**: Access to Qualcomm Hexagon NPU enabled device
-
-Note: HexKL option is not valid currently for v81.
 
 ### Required Permissions
 - Root/sudo access for system package installation
@@ -71,14 +64,14 @@ sudo apt-get install -y g++-9 libstdc++-12-dev
 ```
 
 ### Python Setup
-Set up a dedicated Python 3.11 environment (e.g. using [conda](https://anaconda.org/anaconda/conda)):
+Set up a Python >=3.12 environment for your selected workflow (e.g. using [conda](https://anaconda.org/anaconda/conda)):
 ```bash
 mkdir -p ./miniconda3
 wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O ./miniconda3/miniconda.sh
 bash ./miniconda3/miniconda.sh -b -u -p ./miniconda3
 rm -rf ./miniconda3/miniconda.sh
 ./miniconda3/bin/conda init bash
-conda create --name main python=3.11
+conda create --name main python=3.12
 conda activate main
 ```
 
@@ -88,197 +81,138 @@ For example, if you are targeting v75,
 ```
 export HEXAGON_ARCH_VERSION=75
 ```
-If you don't have access to a Qualcomm NPU device you can still build and look at the lowering, and see the generated LLVM-IR along with Hexagon assembly.
 
 ## Building Hexagon-MLIR Compiler
 ###  Clone Repository
 ```bash
-# Clone the main repository.
-git clone https://github.com/qualcomm/hexagon-mlir.git
+# Clone the main repository with submodules
+git clone https://github.com/qualcomm/hexagon-mlir.git --recurse-submodules
 cd hexagon-mlir
 export HEXAGON_MLIR_ROOT=$PWD
+export TRITON_ROOT=$HEXAGON_MLIR_ROOT/triton
 ```
 
-### Script-based Build
+### Software Dependencies
+- **Python Packages**:
+  - [`hexagon-mlir-requirements.txt`](../ci/hexagon-mlir-requirements.txt)
+  - [`torch-requirements.txt`](../ci/torch-requirements.txt) (only for Torch-MLIR workflows)
+  - [`stablehlo-requirements.txt`](../ci/stablehlo-requirements-pub.txt) (only for StableHLO workflows)
+- **Hexagon SDK**: Version 6.6.0.0
+- **Hexagon Tools**: Version 19.0.02
+- **LLVM/MLIR**: Custom build for Hexagon target
+- **Host Toolchain**: clang+llvm-13.0.1
+- **(Optional) Hexagon Kernel Library**: Version 1.0.0-beta2 (hexkl-1.0-beta.2)
 
-We provide a script `HEXAGON_MLIR_ROOT/scripts/build_hexagon_mlir.sh` that automates much of the setup process of building a complete `Hexagon-MLIR + Triton + Torch-MLIR` environment locally, including: 
+Set up steps follow the above order:
 
-* Submodule setup for `triton` and `triton_shared`.
-* Downloading and extracting Hexagon SDK, Hexagon Tools, and Hexagon Kernel Library (HexKL). If you've previously installed Hexagon-MLIR using `build_hexagon_mlir.sh`, remove the previous installation of any of these dependencies (they live one directory above the repository) so that `build_hexagon_mlir.sh` downloads the supported version:
-  ```bash
-  # Remove stale dependencies to make sure the supported versions are downloaded
-  rm -rf ../HEXAGON_SDK   # Hexagon SDK
-  rm -rf ../HEXKL_DIR     # Hexagon Kernel Library (HexKL)
-  rm -rf ../HEXAGON_TOOLS # Hexagon Tools
-  rm -rf ../LLVM_DIR      # LLVM checkout and build
-  rm -rf ../mlir-env      # Python virtual environment
-  ```
-* Downloading and building the required LLVM version for Triton.
-* Creating a Python virtual environment and installing required Python packages.
-* Building Triton with Hexagon backend support and running tests.
+### Install Python Packages
 
-The default target is set to v75. To change the target to e.g. v73, you will need to change `export HEXAGON_ARCH_VERSION=75` to `73` in
-`scripts/set_local_env.sh` and  in `scripts/build_triton.sh`.
-
-To run the script, navigate to the root of the `hexagon-mlir` repository and execute:
+Install the universal Hexagon-MLIR dependencies. Then, install the dependencies
+for your chosen workflow:
 
 ```bash
-source scripts/set_local_env.sh
-bash ./scripts/build_hexagon_mlir.sh
+pip install -r ci/hexagon-mlir-requirements.txt
 ```
-The script builds hexagon-mlir and runs the LIT tests for you to ensure the build succeeded.
 
-We highly recommend using the script. However, if you prefer to set up the environment manually, follow the steps below.
-
-### Overview of the Manual Setup
-
-Local development requires downloading several components: 
-
-* [Hexagon SDK 6.4.0.2](https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK)
-* [Hexagon Tools 19.0.02](https://softwarecenter.qualcomm.com/catalog/item/Hexagon_open_access)
-* [Hexagon Kernel Library (HexKL 1.0.0)](https://softwarecenter.qualcomm.com/catalog/item/Hexagon_KL)
-* LLVM (Triton-compatible)
-* Python Virtual Environment
-* [triton](https://github.com/triton-lang/triton)
-* [triton-shared](https://github.com/facebookincubator/triton-shared.git)
-
-#### Required Environment Variables
-
-Export the following environment variables 
+For Torch-MLIR:
 
 ```bash
-export HEXAGON_SDK_ROOT=/path/to/Hexagon_SDK/6.4.0.2
-export HEXAGON_TOOLS=/path/to/Tools
-export HEXKL_ROOT=/path/to/hexkl_addon
-export LLVM_PROJECT_BUILD_dir=/path/to/llvm/build
-export CONDA_ENV=/path/to/your/python/env
+pip install -r ci/torch-requirements.txt
 ```
 
-#### Installing Required Components
-
-##### Triton and Triton_Shared
-Set up the triton and triton_shared components, including applying all required Qualcomm-specific patches to each component.
+For StableHLO:
 
 ```bash
-bash ./ci/setup_submodules.sh
-```
-##### Hexagon SDK
-
-```bash 
-wget https://softwarecenter.qualcomm.com/api/download/software/sdks/Hexagon_SDK/Linux/Debian/6.4.0.2/Hexagon_SDK_lnx.zip
-unzip -q Hexagon_SDK_lnx.zip 
-export HEXAGON_SDK_ROOT=/path/to/Hexagon_SDK/6.4.0.2
+pip install -r ci/stablehlo-requirements-pub.txt
 ```
 
-##### Hexagon Tools
+### Install Hexagon SDK and Tools
+Skip the download/install steps if you already have access to:
+- Hexagon SDK 6.6.0.0
+- Hexagon Tools 19.0.02
+- (Optional) Hexagon Kernel Library 1.0.0-beta2 (hexkl-1.0-beta.2)
 
+#### QPM For Internal (to Qualcomm) Developers 
+1. Join [hexagonsdk.users](https://lists.qualcomm.com/ListManager?match=eq&field=default&query=hexagonsdk.users)
+2. Download and install QPM from [an internal source](https://qpm.qualcomm.com/#/main/tools/details/QPM3)
+
+#### QPM For External (to Qualcomm) Developers
+Download and install QPM from [here](https://softwarecenter.qualcomm.com/catalog/item/QPM3).
+<!-- TODO: Add an installation option (once we find one) that doesn't require QPM credentials -->
+
+#### Download and Install via QPM
+Install Hexagon SDK 6.6.0.0:
 ```bash
+# Login and activate license
+qpm-cli --login
+qpm-cli --license-activate hexagonsdk6.x
+# Set SDK_INSTALL_PATH to your desired install location
+qpm-cli --extract hexagonsdk6.x --version 6.6.0.0 --path $SDK_INSTALL_PATH
+```
+Install Hexagon Tools 19.0.02 (open access, no QPM needed):
+```bash
+# Set TOOLS_INSTALL_PATH to your desired install location
+mkdir -p $TOOLS_INSTALL_PATH && cd $TOOLS_INSTALL_PATH
 wget https://softwarecenter.qualcomm.com/api/download/software/tools/Hexagon_open_access/Linux/Debian/19.0.02/Hexagon_open_access.Core.19.0.02.Linux-Any.tar.gz
 tar -xzf Hexagon_open_access.Core.19.0.02.Linux-Any.tar.gz
-export HEXAGON_TOOLS=/path/to/Tools
 ```
 
-##### Hexagon Kernel Library (HexKL)
-
-* Download the HexKL package.
-* Extract the outer zip.
-* Extract the inner zip (e.g., hexkl-1.0.0-beta1-6.4.0.0.zip).
-* Locate the `hexkl_addon` directory. 
-
+#### Configure Hexagon Dependencies
 ```bash
-wget https://softwarecenter.qualcomm.com/api/download/software/tools/Hexagon_KL/Linux/1.0.0/Hexagon_KL.Core.1.0.0.Linux-Any.zip
-unzip Hexagon_KL.Core.1.0.0.Linux-Any.zip 
-unzip hexkl-1.0.0-beta1-6.4.0.0.zip
-export HEXKL_ROOT=/path/to/hexkl_addon
+# If skipping the download steps, see above for how SDK_INSTALL_PATH and TOOLS_INSTALL_PATH must be set
+# Run SDK setup script (setting HEXAGON_SDK_ROOT)
+source $SDK_INSTALL_PATH/setup_sdk_env.source
+# Set tools path
+export HEXAGON_TOOLS=$TOOLS_INSTALL_PATH/Tools
+# Optional: download and extract HexKL (hexkl-1.0-beta.2)
+wget https://softwarecenter.qualcomm.com/api/download/software/tools/Hexagon_KL/Linux/Debian/1.0.0-beta2/hexkl-1.0-beta.2.zip
+unzip -q hexkl-1.0-beta.2.zip
+# Set HEXKL_ROOT to the HexKL(Hexagon kernel library) installation path
+export HEXKL_ROOT=<HEXKL_INSTALL_PATH>/hexkl_addon
 ```
 
-##### Download the clang toolchain
+### Build Verified LLVM
+```bash
+# scripts/build_hexagon_mlir.sh clones and builds LLVM (Hexagon backend, lld, clang)
+# at the SHA verified for hexagon-mlir (triton/cmake/llvm-hash.txt) and installs it
+# to ../LLVM_DIR/llvm-project/build/install. scripts/set_local_env.sh exports it as LLVM_DIR.
+bash scripts/build_hexagon_mlir.sh
+```
 
+### Setup Host Toolchain LLVM
+Download and install host toolchain:
 ```bash
 wget https://github.com/llvm/llvm-project/releases/download/llvmorg-13.0.1/clang+llvm-13.0.1-x86_64-linux-gnu-ubuntu-18.04.tar.xz
-tar -xf clang+llvm-13.0.1-x86_64-linux-gnu-ubuntu-18.04.tar.xz --strip-components=1
-export HOST_TOOLCHAIN=/path/to/clang+llvm-13.0.1-x86_64-linux-gnu-ubuntu-18.04
-export PATH="${HOST_TOOLCHAIN}/bin:${PATH}"
-export CC="${HOST_TOOLCHAIN}/bin/clang"
-export CXX="${HOST_TOOLCHAIN}/bin/clang++"
+tar -xf clang+llvm-13.0.1-x86_64-linux-gnu-ubuntu-18.04.tar.xz
+export HOST_TOOLCHAIN=$(pwd)/clang+llvm-13.0.1-x86_64-linux-gnu-ubuntu-18.04
+export PATH=$HOST_TOOLCHAIN/bin:$PATH
 ```
 
-#### Building LLVM for Triton 
-
-Triton requires a specific LLVM revision; and you can find the expected hash in `triton/cmake/llvm-hash.txt`
-
-##### Build Steps
+###  Build Hexagon-MLIR
 ```bash
-git clone https://github.com/llvm/llvm-project.git
-cd llvm-project
-git checkout <hash-from-triton>
-
-mkdir build && cd build
-cmake -G "Ninja" ../llvm \
-    -DLLVM_ENABLE_PROJECTS="llvm;mlir;lld" \
-    -DCMAKE_C_COMPILER="${CC}" \
-    -DCMAKE_CXX_COMPILER="${CXX}" \
-    -DCMAKE_ASM_COMPILER="${CC}" \
-    -DLLVM_BUILD_EXAMPLES=ON \
-    -DLLVM_INSTALL_UTILS=ON \
-    -DLLVM_TARGETS_TO_BUILD="AMDGPU;NVPTX;X86;Hexagon" \
-    -DCMAKE_BUILD_TYPE="RelWithDebInfo" \
-    -DLLVM_ENABLE_ASSERTIONS=ON \
-    -DLLVM_ENABLE_RTTI=ON \
-    -DLLVM_CCACHE_BUILD:BOOL=ON \
-    -DLLVM_ENABLE_EH=ON \
-    -DLLVM_BUILD_EXAMPLES:BOOL=OFF \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=1 \
-    -DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-unknown-linux-gnu \
-    -DCMAKE_INSTALL_PREFIX="${LLVM_PROJECT_BUILD_DIR}/install"
+# Build the Hexagon-MLIR backend
+cd $TRITON_ROOT
+TRITON_HOME=$HEXAGON_MLIR_ROOT/.. \
+TRITON_PLUGIN_DIRS="$HEXAGON_MLIR_ROOT/triton_shared;$HEXAGON_MLIR_ROOT/qcom_hexagon_backend" \
+TRITON_BUILD_WITH_CLANG_LLD=1 \
+TRITON_BUILD_WITH_CCACHE=true \
+LLVM_INCLUDE_DIRS=$LLVM_INSTALL_DIR/include \
+LLVM_LIBRARY_DIR=$LLVM_INSTALL_DIR/lib \
+LLVM_SYSPATH=$LLVM_INSTALL_DIR \
+pip install -e . --no-build-isolation --verbose
+cd $HEXAGON_MLIR_ROOT
+# This builds:
+# - Triton with Hexagon backend
+# - linalg-hexagon-opt, linalg-hexagon-translate, triton-shared-opt
+# - Python bindings
 ```
 
-Set:
-`export LLVM_PROJECT_BUILD_DIR=/path/to/llvm-project/build`
-
-#### Creating a Python Environment
-
-Example using `venv`:
-
+### Set Environment Variables for Testing
 ```bash
-python3 -m venv mlir-env
-source mlir-env/bin/activate
-pip install --upgrade pip setuptools wheel
-pip install -r ci/requirements.txt
+export TRITON_SHARED_OPT_PATH=$TRITON_ROOT/build/cmake.linux-x86_64-cpython-3.12/third_party/triton_shared/tools/triton-shared-opt/triton-shared-opt
+export PATH=$TRITON_ROOT/build/cmake.linux-x86_64-cpython-3.12/third_party/qcom_hexagon_backend/bin/:$TRITON_ROOT/build/cmake.linux-x86_64-cpython-3.12/third_party/triton_shared/tools/triton-shared-opt:$PATH
+export PYTHONPATH=$TRITON_ROOT/python:$HEXAGON_MLIR_ROOT:$PYTHONPATH
 ```
-
-Then set:
-
-`export CONDA_ENV=/path/to/mlir-env`
-
-(Letting developers choose between a miniconda or a Python virtual env, the variable name is still CONDA_ENV for consistency.)
-
-#### Building Triton Locally
-
-Now, your variables might be already set for `HEXAGON_SDK_ROOT`, `HEXAGON_TOOLS`, `HEXKL_ROOT`, `LLVM_PROJECT_BUILD_DIR`, and `CONDA_ENV`.
-There are some `triton` specific variables that need to be set in order to build Triton with Hexagon backend support:
-
-```bash
-export TRITON_ROOT=$HEXAGON_MLIR_ROOT/triton
-export TRITON_SHARED_OPT_PATH=$TRITON_ROOT/build/cmake.linux-x86_64-cpython-${PYTHON_VERSION}/third_party/triton_shared/tools/triton-shared-opt/triton-shared-opt
-export TRITON_HOME=$HEXAGON_MLIR_ROOT
-export TRITON_PLUGIN_DIRS="$HEXAGON_MLIR_ROOT/triton_shared;$HEXAGON_MLIR_ROOT/qcom_hexagon_backend"
-export PATH=$TRITON_ROOT/build/cmake.linux-x86_64-cpython-${PYTHON_VERSION}/third_party/qcom_hexagon_backend/bin/:$TRITON_ROOT/build/cmake.linux-x86_64-cpython-${PYTHON_VERSION}/third_party/triton_shared/tools/triton-shared-opt:$PATH
-export PYTHONPATH=$TRITON_ROOT/python:$PYTHONPATH
-```
-*Note*: Replace `${PYTHON_VERSION}` with your actual Python version, e.g., `3.11`. `HEXAGON_MLIR_ROOT/scripts/set_local_env.sh` is a good reference for setting these variables.
-
-Once your environment is valid:
-
-```bash
-./scripts/build_triton.sh
-```
-
-This script:
-
-* Sources the environment
-* Activates your Python environment
-* Builds Triton using your local LLVM
 
 ## Verify the Setup
 ### Step 1: Verify Build Tools
@@ -286,7 +220,7 @@ Check that the build was successful by locating key tools:
 ```bash
 # Find the main developer tool
 find . -name linalg-hexagon-opt
-# Expected output: ./triton/build/cmake.linux-x86_64-cpython-${PYTHON_VERSION}/third_party/qcom_hexagon_backend/bin/linalg-hexagon-opt
+# Expected output: ./triton/build/cmake.linux-x86_64-cpython-3.12/third_party/qcom_hexagon_backend/bin/linalg-hexagon-opt
 
 # Verify tool is accessible
 which linalg-hexagon-opt
@@ -294,16 +228,12 @@ which linalg-hexagon-opt
 
 ### Step 2: Run LIT Tests
 ```bash
-lit triton/build/cmake.linux-x86_64-cpython-${PYTHON_VERSION}/third_party/qcom_hexagon_backend/test/
+lit triton/build/cmake.linux-x86_64-cpython-3.12/third_party/qcom_hexagon_backend/test/
 ```
-
-*NOTE*: Steps 3 and 4 are applicable for running tests on Qualcomm Hexagon NPU devices or on simulator.
-For assistance in obtaining access to a test device, please contact us at [hexagon-mlir.support@qti.qualcomm.com](mailto:hexagon-mlir.support@qti.qualcomm.com).
 
 ### Step 3: Run Triton Test
 If you have access to a Qualcomm NPU device, please set the variables ANDROID_HOST and ANDROID_SERIAL to the host name and hexagon device number.
-If you do not have access to a Qualcomm NPU device, you can still run the test on hexagon simulator. Please set RUN_ON_SIM environment variable to 1 before running the tests.
-You can then run an end-to-end compilation and execution flow using the following command:
+ You can then run an end-to-end compilation and execution flow using the following command:
 ```bash
 # Compile and execute a simple Triton kernel
 pytest -sv test/python/triton/test_vec_add.py
@@ -316,6 +246,133 @@ There are more details under docs/tutorials/torch-mlir, but treat the following 
 pytest -sv test/python/torch-mlir/test_softmax_torch.py
 ```
 
+### Input Transfer
+
+Generated launchers use up to four size-balanced ADB workers for input sets of
+at least 64 MiB. Smaller sets and runtime files use serial ADB. No device helper
+is needed. All workers finish before DSP execution; a transfer failure stops
+the launch. Destination filenames must be unique. A failed transfer can leave
+partial files; the complete input set is not an atomic transaction.
+
+#### Internal-Use Rsync Transfer
+
+This opt-in experiment is for internal use. External distribution is not approved.
+
+Host rsync runs on the PC; Android rsync runs on the handset. They use the same
+transfer protocol but different executable formats and system libraries. A
+Linux PC binary, including Linux AArch64, cannot replace an Android binary.
+Build the handset executable with the Android NDK for Android AArch64.
+Both executables must support zstd and must be installed separately.
+The default paths are `/usr/bin/rsync` on the host and `/data/local/tmp/rsync`
+on Android. `HEXAGON_RSYNC` and `HEXAGON_ANDROID_RSYNC` override these paths.
+
+DevCompute machines normally have rsync preinstalled, but `PATH` can select
+an older version. Check `command -v rsync` and `rsync --version`; also check
+`/usr/bin/rsync --version` before installing anything. Our host had version
+3.0.9 on `PATH` and version 3.2.7 with zstd at `/usr/bin/rsync`.
+On Ubuntu or Debian,
+install the system package if it is missing:
+
+```bash
+sudo apt-get update
+sudo apt-get install rsync
+/usr/bin/rsync --version
+```
+
+The version output must list `zstd`. A newer version without zstd support is
+not sufficient. For other Linux distributions, use their rsync package. For
+a source build, follow [upstream rsync's installation instructions](https://github.com/RsyncProject/rsync/blob/master/INSTALL.md),
+including the zstd and xxHash development libraries. Set `HEXAGON_RSYNC` if
+the executable is not installed at `/usr/bin/rsync`.
+
+The following standalone build uses upstream release archives. It does not
+need an IREE checkout, Bazel, or a compiler-plugin build. Install the
+[Android NDK](https://developer.android.com/ndk/downloads) and set
+`ANDROID_NDK_HOME` to its absolute directory path. The host needs `curl`, `tar`, `make`,
+`sha256sum`, and a POSIX shell. This example targets Android AArch64, API 28:
+
+```bash
+set -euo pipefail
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to the installed NDK}"
+WORK="${WORK:-$(mktemp -d)}"
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+cd "$WORK"
+TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+CC="$TC/bin/aarch64-linux-android28-clang"
+CXX="$TC/bin/aarch64-linux-android28-clang++"
+AR="$TC/bin/llvm-ar"
+
+curl -fLO https://github.com/RsyncProject/rsync/releases/download/v3.5.1/rsync-3.5.1.tar.gz
+curl -fLO https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+curl -fL https://github.com/Cyan4973/xxHash/archive/refs/tags/v0.8.3.tar.gz -o xxhash-0.8.3.tar.gz
+sha256sum -c <<'SHA256'
+c55f9c9dc10fb8bec397b399a0fdded53cc9a2d8e30891bb0d63724d25c37bef  rsync-3.5.1.tar.gz
+eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3  zstd-1.5.7.tar.gz
+aae608dfe8213dfd05d909a57718ef82f30722c392344583d3f39050c7f29a80  xxhash-0.8.3.tar.gz
+SHA256
+for archive in rsync-3.5.1.tar.gz zstd-1.5.7.tar.gz xxhash-0.8.3.tar.gz; do
+  tar -xf "$archive"
+done
+mkdir -p "$WORK/include" "$WORK/lib"
+make -C zstd-1.5.7/lib -j4 libzstd.a CC="$CC" AR="$AR"
+cp zstd-1.5.7/lib/libzstd.a "$WORK/lib/"
+cp zstd-1.5.7/lib/zstd.h zstd-1.5.7/lib/zstd_errors.h xxHash-0.8.3/xxhash.h "$WORK/include/"
+"$CC" -O2 -c xxHash-0.8.3/xxhash.c -o xxhash.o
+"$AR" rcs "$WORK/lib/libxxhash.a" xxhash.o
+cd rsync-3.5.1
+CC="$CC" CXX="$CXX" AR="$AR" CPPFLAGS="-I$WORK/include" LDFLAGS="-L$WORK/lib" \
+  ./configure --host=aarch64-linux-android --with-included-zlib --with-included-popt \
+  --disable-md2man --disable-openssl --disable-lz4 --disable-idn \
+  --disable-iconv --disable-locale --disable-acl-support --disable-xattr-support
+grep -q '^#define SUPPORT_ZSTD 1' config.h
+grep -q '^#define SUPPORT_XXHASH 1' config.h
+make -j4 rsync
+cp rsync "$WORK/rsync-android"
+printf 'Android executable: %s/rsync-android\n' "$WORK"
+```
+
+This builds zstd and xxHash into rsync. It disables optional desktop features
+that are not needed for plain input-file transfers. It was tested with NDK
+28.2.13676358 on an Android AArch64 handset, including a 64 MiB transfer and
+an unchanged-file repeat. All independently pulled files matched their sources.
+These are functional checks, not new full-model benchmarks.
+Another approved Android build is also usable if its version output lists `zstd`.
+
+On an owned handset, deploy `$WORK/rsync-android` from the build above.
+This build needs only Android's system `libc.so` and `libdl.so`; no extra
+`libc++_shared.so` or IREE runtime bundle is needed:
+
+```bash
+adb -H "$ANDROID_HOST" -s "$ANDROID_SERIAL" push "$WORK/rsync-android" /data/local/tmp/rsync
+adb -H "$ANDROID_HOST" -s "$ANDROID_SERIAL" shell chmod 700 /data/local/tmp/rsync
+adb -H "$ANDROID_HOST" -s "$ANDROID_SERIAL" shell \
+  'LD_LIBRARY_PATH=/data/local/tmp /data/local/tmp/rsync --version'
+```
+
+Confirm that the Android output also lists `zstd`. Create and own the input
+destination directory, then use the standalone command:
+
+```bash
+adb -H "$ANDROID_HOST" -s "$ANDROID_SERIAL" shell mkdir -p /data/local/tmp/model-inputs
+python qcom_hexagon_backend/backend/fast_transfer.py --fast-transfer \
+  --destination /data/local/tmp/model-inputs weights/*.bin
+```
+
+Set `ANDROID_HOST` and `ANDROID_SERIAL`, or pass `--host` and `--serial`.
+For generated launchers, set `HEXAGON_FAST_TRANSFER=1`. Input sets below
+64 MiB retain the default ADB path; larger sets use up to four rsync streams
+with zstd level 1 and checksum checks. Runtime files still use ADB. All streams
+finish before DSP execution, and a failed stream prevents launch.
+This option does not install rsync or change DSP input loading.
+Unchanged-file reuse requires the same destination and retained input files.
+The executor normally removes its run directory after execution; the fast-transfer
+option does not change that cleanup policy.
+No rsync source or binary is included. Review licensing before distributing a
+deployment bundle. Inputs must remain unchanged during transfer.
+Rsync uses temporary files and rename; overwriting an existing file can need
+additional free storage up to that file's size.
+
 ## Additional Resources
 
 ### MLIR Resources
@@ -327,3 +384,5 @@ pytest -sv test/python/torch-mlir/test_softmax_torch.py
 - [Triton Language Reference](https://triton-lang.org/main/python-api/triton.language.html) - Language documentation
 - [Triton Tutorials](https://triton-lang.org/main/getting-started/tutorials/index.html) - Learning resources
 - [Triton-Shared Middle Layer](https://github.com/facebookincubator/triton-shared) - Triton to Linalg toolchain
+
+

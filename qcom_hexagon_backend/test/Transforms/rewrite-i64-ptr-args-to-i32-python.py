@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
 
-# ===- rewrite-i64-ptr-args-to-i32-python.py -------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
-
 # Please Note: This script holds the input IR for the lit test
 # rewrite-i64-ptr-args-to-i32-python.mlir (FileCheck directives live in the
 # .mlir file in the same folder). It parses the embedded module, runs the

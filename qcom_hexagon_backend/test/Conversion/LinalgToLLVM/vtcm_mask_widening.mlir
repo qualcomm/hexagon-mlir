@@ -1,27 +1,16 @@
-//===- vtcm_mask_widening.mlir --------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt -split-input-file %s \
 // RUN:     -pass-pipeline='builtin.module(func.func(vtcm-mask-widening))' \
 // RUN: | FileCheck %s
 //
 // Tests verifying that VTCMMaskWideningPass retypes i1 tensor operands of
-// any op VTCMTilingPass would select for VTCM staging to i8 in place, before
-// VTCMTilingPass ever runs -- covering both the small/fully-prefetched case
-// and the large/tiled-and-sliced case, since both of VTCMTilingPass's own
-// staging paths call the same VTCM-copy helpers regardless of size.
+// non-terminal ops VTCMTilingPass would select for VTCM staging to i8 in
+// place, before VTCMTilingPass ever runs. Terminal pure-elementwise generics
+// are skipped by both passes and retain their i1 operands.
 
 // -----
 
-// Small tensor that fits entirely in VTCM (prefetch path): an i1 `ins`
-// operand is widened to i8 via a widening linalg.generic, and the original
-// generic's block argument gets a transient trunci back to i1.
+// A terminal pure-elementwise generic is not VTCM staged, so its i1 `ins`
+// operand is left unchanged.
 
 #map = affine_map<(d0, d1) -> (d0, d1)>
 module {
@@ -43,26 +32,17 @@ func.func @i1_ins_small(%mask: tensor<128x256xi1>, %x: tensor<128x256xf32>, %z: 
 // CHECK-LABEL: @i1_ins_small
 // CHECK-SAME: %[[MASK:.+]]: tensor<128x256xi1>
 //
-// The i1 mask is cast to i8 via a widening linalg.generic before the
-// original op.
-// CHECK: %[[EMPTY:.+]] = tensor.empty() : tensor<128x256xi8>
-// CHECK: %[[WIDENED:.+]] = linalg.generic {{.*}} ins(%[[MASK]] : tensor<128x256xi1>) outs(%[[EMPTY]] : tensor<128x256xi8>)
-// CHECK: %[[EXT:.+]] = arith.extui %{{.*}} : i1 to i8
-// CHECK: linalg.yield %[[EXT]] : i8
-//
-// The original generic now takes the i8 tensor and truncs it back to i1
-// inside its own body.
+// CHECK-NOT: tensor<128x256xi8>
+// CHECK-NOT: arith.extui
+// CHECK-NOT: arith.trunci
 // CHECK: linalg.generic
-// CHECK-SAME: ins(%[[WIDENED]]
-// CHECK: ^bb0(%[[ARG:.+]]: i8,
-// CHECK: %[[TRUNC:.+]] = arith.trunci %[[ARG]] : i8 to i1
-// CHECK: arith.select %[[TRUNC]]
+// CHECK-SAME: ins(%[[MASK]]{{.*}}tensor<128x256xi1>
+// CHECK: ^bb0(%{{.+}}: i1,
+// CHECK: arith.select
 
 // -----
 
-// Large tensor that exceeds VTCM budget (tiled/sliced path): the i1 `ins`
-// operand still gets widened, even though VTCMTilingPass will later stage it
-// via per-tile copies rather than a single upfront prefetch.
+// The same terminal-elementwise rule applies regardless of tensor size.
 
 #map = affine_map<(d0, d1) -> (d0, d1)>
 module {
@@ -84,12 +64,83 @@ func.func @i1_ins_large(%mask: tensor<4096x8192xi1>, %x: tensor<4096x8192xf32>, 
 // CHECK-LABEL: @i1_ins_large
 // CHECK-SAME: %[[MASK:.+]]: tensor<4096x8192xi1>
 //
-// CHECK: %[[EMPTY:.+]] = tensor.empty() : tensor<4096x8192xi8>
-// CHECK: %[[WIDENED:.+]] = linalg.generic {{.*}} ins(%[[MASK]] : tensor<4096x8192xi1>) outs(%[[EMPTY]] : tensor<4096x8192xi8>)
-// CHECK: arith.extui %{{.*}} : i1 to i8
+// CHECK-NOT: tensor<4096x8192xi8>
+// CHECK-NOT: arith.extui
+// CHECK-NOT: arith.trunci
 // CHECK: linalg.generic
-// CHECK-SAME: ins(%[[WIDENED]]
-// CHECK: arith.trunci %{{.*}} : i8 to i1
+// CHECK-SAME: ins(%[[MASK]]{{.*}}tensor<4096x8192xi1>
+// CHECK: ^bb0(%{{.+}}: i1,
+// CHECK: arith.select
+
+// -----
+
+#map = affine_map<(d0, d1) -> (d0, d1)>
+module {
+func.func @scf_if_mask_chain(%cond: i1, %a: tensor<128x256xf32>, %b: tensor<128x256xf32>, %passthrough: tensor<128x256xi1>, %x: tensor<128x256xf32>, %z: tensor<128x256xf32>) -> tensor<128x256xf32> {
+  %mask = scf.if %cond -> tensor<128x256xi1> {
+    %computed = linalg.generic {
+            indexing_maps = [#map, #map, #map],
+            iterator_types = ["parallel", "parallel"]}
+            ins(%a, %b : tensor<128x256xf32>, tensor<128x256xf32>)
+            outs(%passthrough : tensor<128x256xi1>) {
+    ^bb0(%av: f32, %bv: f32, %out: i1):
+      %cmp = arith.cmpf ogt, %av, %bv : f32
+      linalg.yield %cmp : i1
+    } -> tensor<128x256xi1>
+    scf.yield %computed : tensor<128x256xi1>
+  } else {
+    scf.yield %passthrough : tensor<128x256xi1>
+  }
+
+  %combined = linalg.generic {
+          indexing_maps = [#map, #map, #map],
+          iterator_types = ["parallel", "parallel"]}
+          ins(%mask, %passthrough : tensor<128x256xi1>, tensor<128x256xi1>)
+          outs(%mask : tensor<128x256xi1>) {
+  ^bb0(%lhs: i1, %rhs: i1, %out: i1):
+    %and = arith.andi %lhs, %rhs : i1
+    linalg.yield %and : i1
+  } -> tensor<128x256xi1>
+
+  %result = linalg.generic {
+          indexing_maps = [#map, #map, #map],
+          iterator_types = ["parallel", "parallel"]}
+          ins(%combined, %x : tensor<128x256xi1>, tensor<128x256xf32>)
+          outs(%z : tensor<128x256xf32>) {
+  ^bb0(%mv: i1, %xv: f32, %out: f32):
+    %zero = arith.constant 0.0 : f32
+    %value = arith.select %mv, %xv, %zero : f32
+    linalg.yield %value : f32
+  } -> tensor<128x256xf32>
+  return %result : tensor<128x256xf32>
+}
+}
+
+// CHECK-LABEL: @scf_if_mask_chain
+// CHECK: %[[IF_MASK:.*]] = scf.if %{{.*}} -> (tensor<128x256xi8>) {
+// CHECK: %[[THEN_MASK:.*]] = linalg.generic {{.*}}outs(%{{.*}} : tensor<128x256xi8>) {
+// CHECK: %[[THEN_WIDENED:.*]] = arith.extui %{{.*}} : i1 to i8
+// CHECK: linalg.yield %[[THEN_WIDENED]] : i8
+// CHECK: scf.yield %[[THEN_MASK]] : tensor<128x256xi8>
+// CHECK: } else {
+// CHECK: %[[ELSE_MASK:.*]] = linalg.generic {{.*}}ins(%{{.*}} : tensor<128x256xi1>) outs(%{{.*}} : tensor<128x256xi8>) {
+// CHECK: %[[ELSE_WIDENED:.*]] = arith.extui %{{.*}} : i1 to i8
+// CHECK: linalg.yield %[[ELSE_WIDENED]] : i8
+// CHECK: scf.yield %[[ELSE_MASK]] : tensor<128x256xi8>
+// CHECK: %[[IF_AS_OUT:.*]] = linalg.generic {{.*}}ins(%[[IF_MASK]] : tensor<128x256xi8>) outs(%{{.*}} : tensor<128x256xi8>) {
+// CHECK: ^bb0(%[[IF_AS_OUT_INPUT:.*]]: i8, %{{.*}}: i8):
+// CHECK: %[[IF_AS_OUT_NARROWED:.*]] = arith.trunci %[[IF_AS_OUT_INPUT]] : i8 to i1
+// CHECK: %[[IF_AS_OUT_WIDENED:.*]] = arith.extui %[[IF_AS_OUT_NARROWED]] : i1 to i8
+// CHECK: linalg.yield %[[IF_AS_OUT_WIDENED]] : i8
+// CHECK: %[[PASSTHROUGH:.*]] = linalg.generic {{.*}}ins(%{{.*}} : tensor<128x256xi1>) outs(%{{.*}} : tensor<128x256xi8>) {
+// CHECK: %[[PASSTHROUGH_WIDENED:.*]] = arith.extui %{{.*}} : i1 to i8
+// CHECK: linalg.yield %[[PASSTHROUGH_WIDENED]] : i8
+// CHECK: %[[COMBINED:.*]] = linalg.generic {{.*}}ins(%[[IF_AS_OUT]], %[[PASSTHROUGH]] : tensor<128x256xi8>, tensor<128x256xi8>) outs(%{{.*}} : tensor<128x256xi8>) {
+// CHECK: %[[COMBINED_WIDENED:.*]] = arith.extui %{{.*}} : i1 to i8
+// CHECK: linalg.yield %[[COMBINED_WIDENED]] : i8
+// CHECK: %{{.*}} = linalg.generic {{.*}}ins(%[[COMBINED]], %{{.*}} : tensor<128x256xi8>, tensor<128x256xf32>)
+// CHECK: ^bb0(%[[FINAL_MASK:.*]]: i8, %{{.*}}: f32, %{{.*}}: f32):
+// CHECK: arith.trunci %[[FINAL_MASK]] : i8 to i1
 
 // -----
 
@@ -325,3 +376,110 @@ func.func @i1_through_collapse_shape(%a: tensor<1x256xf32>, %b: tensor<1x256xf32
 // CHECK: linalg.generic
 // CHECK-SAME: ins(%[[COLLAPSED]]
 // CHECK: arith.trunci %{{.*}} : i8 to i1
+
+// -----
+
+// A widened mask can cross an scf.if. Both branch yields must agree with the
+// scf.if result type after widening; the downstream generic must then see the
+// i8 mask and truncate it only inside its scalar body.
+
+#map = affine_map<(d0, d1) -> (d0, d1)>
+module {
+func.func @i1_through_scf_if(%a: tensor<128x256xf32>, %b: tensor<128x256xf32>, %x: tensor<128x256xf32>, %m: tensor<128x256xi1>, %z: tensor<128x256xf32>) -> tensor<128x256xf32> {
+  %mask = linalg.generic {
+          indexing_maps = [#map, #map, #map],
+          iterator_types = ["parallel", "parallel"]}
+          ins(%a, %b : tensor<128x256xf32>, tensor<128x256xf32>)
+          outs(%m : tensor<128x256xi1>) {
+  ^bb0(%av: f32, %bv: f32, %out: i1):
+    %cmp = arith.cmpf ogt, %av, %bv : f32
+    linalg.yield %cmp : i1
+  } -> tensor<128x256xi1>
+
+  %true = arith.constant true
+  %selected = scf.if %true -> tensor<128x256xi1> {
+    scf.yield %mask : tensor<128x256xi1>
+  } else {
+    scf.yield %mask : tensor<128x256xi1>
+  }
+
+  %result = linalg.generic {
+          indexing_maps = [#map, #map, #map],
+          iterator_types = ["parallel", "parallel"]}
+          ins(%selected, %x : tensor<128x256xi1>, tensor<128x256xf32>)
+          outs(%z : tensor<128x256xf32>) {
+  ^bb0(%mv: i1, %xv: f32, %out: f32):
+    %zero = arith.constant 0.0 : f32
+    %value = arith.select %mv, %xv, %zero : f32
+    linalg.yield %value : f32
+  } -> tensor<128x256xf32>
+  return %result : tensor<128x256xf32>
+}
+}
+
+// CHECK-LABEL: @i1_through_scf_if
+// CHECK: %[[MASK:.+]] = linalg.generic
+// CHECK-SAME: outs(%{{.+}} : tensor<128x256xi8>)
+// CHECK: %[[MASK_WIDENED:.+]] = arith.extui %{{.*}} : i1 to i8
+// CHECK: linalg.yield %[[MASK_WIDENED]] : i8
+// CHECK: %[[SELECTED:.+]] = scf.if %{{.+}} -> (tensor<128x256xi8>) {
+// CHECK: scf.yield %[[MASK]] : tensor<128x256xi8>
+// CHECK: } else {
+// CHECK: scf.yield %[[MASK]] : tensor<128x256xi8>
+// CHECK: linalg.generic {{.*}}ins(%[[SELECTED]], %{{.*}} : tensor<128x256xi8>, tensor<128x256xf32>)
+// CHECK: ^bb0(%[[CONSUMER_MASK:.+]]: i8, %{{.*}}: f32, %{{.*}}: f32):
+// CHECK: arith.trunci %[[CONSUMER_MASK]] : i8 to i1
+
+// -----
+
+// The widened scf.if result is also a read-write `outs` operand. The generic
+// keeps its scalar body in i1 by truncating its retyped i8 output argument,
+// then extends the yielded value to retain i8 storage.
+
+#map = affine_map<(d0, d1) -> (d0, d1)>
+module {
+func.func @i1_readwrite_out_through_scf_if(%a: tensor<128x256xf32>, %b: tensor<128x256xf32>, %m: tensor<128x256xi1>) -> tensor<128x256xf32> {
+  %mask = linalg.generic {
+          indexing_maps = [#map, #map, #map],
+          iterator_types = ["parallel", "parallel"]}
+          ins(%a, %b : tensor<128x256xf32>, tensor<128x256xf32>)
+          outs(%m : tensor<128x256xi1>) {
+  ^bb0(%av: f32, %bv: f32, %out: i1):
+    %cmp = arith.cmpf ogt, %av, %bv : f32
+    linalg.yield %cmp : i1
+  } -> tensor<128x256xi1>
+
+  %true = arith.constant true
+  %selected = scf.if %true -> tensor<128x256xi1> {
+    scf.yield %mask : tensor<128x256xi1>
+  } else {
+    scf.yield %mask : tensor<128x256xi1>
+  }
+
+  %combined = linalg.generic {
+          indexing_maps = [#map],
+          iterator_types = ["parallel", "parallel"]}
+          outs(%selected : tensor<128x256xi1>) {
+  ^bb0(%out: i1):
+    %inverted = arith.xori %out, %true : i1
+    linalg.yield %inverted : i1
+  } -> tensor<128x256xi1>
+  return %a : tensor<128x256xf32>
+}
+}
+
+// CHECK-LABEL: @i1_readwrite_out_through_scf_if
+// CHECK: %[[MASK:.+]] = linalg.generic
+// CHECK-SAME: outs(%{{.+}} : tensor<128x256xi8>)
+// CHECK: %[[MASK_WIDENED:.+]] = arith.extui %{{.*}} : i1 to i8
+// CHECK: linalg.yield %[[MASK_WIDENED]] : i8
+// CHECK: %[[SELECTED:.+]] = scf.if %{{.+}} -> (tensor<128x256xi8>) {
+// CHECK: scf.yield %[[MASK]] : tensor<128x256xi8>
+// CHECK: } else {
+// CHECK: scf.yield %[[MASK]] : tensor<128x256xi8>
+// CHECK: %[[RESULT:.+]] = linalg.generic {{.*}}outs(%[[SELECTED]] : tensor<128x256xi8>) {
+// CHECK: ^bb0(%[[OUT:.+]]: i8):
+// CHECK: %[[TRUNC:.+]] = arith.trunci %[[OUT]] : i8 to i1
+// CHECK: %[[INVERTED:.+]] = arith.xori %[[TRUNC]], %{{.*}} : i1
+// CHECK: %[[WIDENED:.+]] = arith.extui %[[INVERTED]] : i1 to i8
+// CHECK: linalg.yield %[[WIDENED]] : i8

@@ -1,12 +1,3 @@
-//===- vtcm_tiling_crouton_constraints.mlir -------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // This op is a pure elementwise add, which VTCMTilingPass now skips staging
 // into VTCM by default (see [VTCMTiling] Skip VTCM staging for pure
 // elementwise generics). Force tiling via tile-size-override so this test

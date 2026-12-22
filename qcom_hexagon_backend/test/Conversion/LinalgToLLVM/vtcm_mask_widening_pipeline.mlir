@@ -1,32 +1,15 @@
-//===- vtcm_mask_widening_pipeline.mlir -----------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt -split-input-file %s \
 // RUN:     -pass-pipeline='builtin.module(func.func(vtcm-mask-widening,vtcm-tiling),canonicalize, \
 // RUN:         one-shot-bufferize,func.func(buffer-loop-hoisting),canonicalize,buffer-deallocation-pipeline)' \
 // RUN: | FileCheck %s
 //
-// End-to-end check that VTCMMaskWideningPass and VTCMTilingPass, run
-// back-to-back in pipeline order, select the same operands consistently for
-// an i1 mask -- for both the small and large case.
-//
-// Both the widening cast (extui) and the consuming select are pure
-// elementwise generics (identity indexing maps, all-parallel iterators), so
-// VTCMTilingPass now skips staging either of them into VTCM regardless of
-// size (see [VTCMTiling] Skip VTCM staging for pure elementwise generics).
-// The only allocation left is the plain DDR-resident i8 buffer needed to
-// hold the widened mask between the two generics.
+// End-to-end check that VTCMMaskWideningPass and VTCMTilingPass both skip a
+// terminal pure-elementwise i1-mask consumer. Its operands remain i1 and no
+// intermediate i8 buffer is introduced, regardless of tensor size.
 
 // -----
 
-// Small mask (prefetch path): the VTCM-resident buffer for the mask is i8,
-// not i1, and the consuming generic truncs it back to i1 in its body.
+// Small terminal mask consumer.
 
 #map = affine_map<(d0, d1) -> (d0, d1)>
 module {
@@ -53,24 +36,71 @@ func.func @i1_mask_prefetched(%mask: memref<128x256xi1>, %x: memref<128x256xf32>
 }
 
 // CHECK-LABEL: @i1_mask_prefetched
-// Both generics are pure elementwise, so neither stages into VTCM -- the
-// widened mask lives in a single plain DDR buffer shared by both ops.
-// CHECK: %[[DDR_I8:.+]] = memref.alloc() {alignment = 64 : i64} : memref<128x256xi8>
-// CHECK-NOT: memref.alloc(){{.*}}, 1>
+// CHECK-NOT: memref<128x256xi8>
+// CHECK-NOT: arith.extui
+// CHECK-NOT: arith.trunci
 // CHECK: linalg.generic
-// CHECK-SAME: outs(%[[DDR_I8]] : memref<128x256xi8>)
-// CHECK: arith.extui
-// CHECK: linalg.generic
-// CHECK-SAME: ins(%[[DDR_I8]]
-// CHECK: ^bb0(%[[ARG:.+]]: i8,
-// CHECK: %[[TRUNC:.+]] = arith.trunci %[[ARG]] : i8 to i1
-// CHECK: arith.select %[[TRUNC]]
-// CHECK: memref.dealloc %[[DDR_I8]] : memref<128x256xi8>
+// CHECK-SAME: ins(%{{.*}} : memref<128x256xi1>, memref<128x256xf32>)
+// CHECK: ^bb0(%{{.+}}: i1,
+// CHECK: arith.select
 
 // -----
 
-// Large mask (tiled/sliced path): the mask is widened to i8 before tiling,
-// so each per-tile VTCM subview/copy is i8-typed too.
+// A pure-elementwise mask producer with a non-terminal result is still
+// widened and staged. Its terminal consumer reads the widened DDR mask and
+// truncates it only inside the generic body.
+
+#map = affine_map<(d0, d1) -> (d0, d1)>
+module {
+func.func @i1_mask_producer_staged(%x: memref<128x256xf32>, %y: memref<128x256xf32>, %z: memref<128x256xf32>) {
+   %tx = bufferization.to_tensor %x restrict writable : memref<128x256xf32> to tensor<128x256xf32>
+   %ty = bufferization.to_tensor %y restrict writable : memref<128x256xf32> to tensor<128x256xf32>
+   %tz = bufferization.to_tensor %z restrict writable : memref<128x256xf32> to tensor<128x256xf32>
+   %mask_init = tensor.empty() : tensor<128x256xi1>
+
+   %mask = linalg.generic {
+           indexing_maps = [#map, #map, #map],
+           iterator_types = ["parallel", "parallel"]}
+           ins(%tx, %ty : tensor<128x256xf32>, tensor<128x256xf32>)
+           outs(%mask_init : tensor<128x256xi1>) {
+   ^bb0(%lhs: f32, %rhs: f32, %out: i1):
+     %cmp = arith.cmpf ogt, %lhs, %rhs : f32
+     linalg.yield %cmp : i1
+   } -> tensor<128x256xi1>
+
+   %result = linalg.generic {
+           indexing_maps = [#map, #map, #map],
+           iterator_types = ["parallel", "parallel"]}
+           ins(%mask, %tx : tensor<128x256xi1>, tensor<128x256xf32>)
+           outs(%tz : tensor<128x256xf32>) {
+   ^bb0(%m: i1, %in: f32, %out: f32):
+     %zero = arith.constant 0.0 : f32
+     %selected = arith.select %m, %in, %zero : f32
+     linalg.yield %selected : f32
+   } -> tensor<128x256xf32>
+
+   bufferization.materialize_in_destination %result in writable %z
+      : (tensor<128x256xf32>, memref<128x256xf32>) -> ()
+   return
+ }
+}
+
+// CHECK-LABEL: @i1_mask_producer_staged
+// CHECK: %[[MASK_VTCM:.+]] = memref.alloc() {alignment = 64 : i64} : memref<128x256xi8, 1>
+// CHECK: linalg.generic
+// CHECK-SAME: outs(%[[MASK_VTCM]] : memref<128x256xi8, 1>)
+// CHECK: arith.extui
+// CHECK: %[[MASK_DDR:.+]] = memref.alloc() {alignment = 64 : i64} : memref<128x256xi8>
+// CHECK: memref.copy %[[MASK_VTCM]], %[[MASK_DDR]]
+// CHECK: linalg.generic
+// CHECK-SAME: ins(%[[MASK_DDR]]
+// CHECK: ^bb0(%[[MASK_ARG:.+]]: i8,
+// CHECK: %[[TRUNC:.+]] = arith.trunci %[[MASK_ARG]] : i8 to i1
+// CHECK: arith.select %[[TRUNC]]
+
+// -----
+
+// Large terminal mask consumer.
 
 #map = affine_map<(d0, d1) -> (d0, d1)>
 module {
@@ -97,18 +127,11 @@ func.func @i1_mask_tiled(%mask: memref<4096x8192xi1>, %x: memref<4096x8192xf32>,
 }
 
 // CHECK-LABEL: @i1_mask_tiled
-// Both generics stay pure elementwise at this size too, so neither is tiled
-// or staged into VTCM -- same plain single-buffer, single-generic shape as
-// the prefetched case, just at a larger size.
-// CHECK: %[[MASK_I8_DDR:.+]] = memref.alloc() {alignment = 64 : i64} : memref<4096x8192xi8>
+// CHECK-NOT: memref<4096x8192xi8>
+// CHECK-NOT: arith.extui
+// CHECK-NOT: arith.trunci
 // CHECK-NOT: scf.for
 // CHECK: linalg.generic
-// CHECK-SAME: outs(%[[MASK_I8_DDR]] : memref<4096x8192xi8>)
-// CHECK: arith.extui
-// CHECK-NOT: scf.for
-// CHECK: linalg.generic
-// CHECK-SAME: ins(%[[MASK_I8_DDR]]
-// CHECK: ^bb0(%[[ARG:.+]]: i8,
-// CHECK: %[[TRUNC:.+]] = arith.trunci %[[ARG]] : i8 to i1
-// CHECK: arith.select %[[TRUNC]]
-// CHECK: memref.dealloc %[[MASK_I8_DDR]] : memref<4096x8192xi8>
+// CHECK-SAME: ins(%{{.*}} : memref<4096x8192xi1>, memref<4096x8192xf32>)
+// CHECK: ^bb0(%{{.+}}: i1,
+// CHECK: arith.select

@@ -1,12 +1,3 @@
-//===- eliminate_safe_boundary_checks.mlir --------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: %PYTHON %triton_pass_opt hexagon-eliminate-safe-boundary-checks,canonicalize,cse %s | FileCheck %s
 // RUN: %PYTHON %triton_pass_opt hexagon-eliminate-safe-boundary-checks %s | FileCheck %s --check-prefix=STATS
 

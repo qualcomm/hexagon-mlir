@@ -1,12 +1,3 @@
-//===- test_memory_offsets.mlir -------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -memory-offsets -split-input-file 2>/dev/null | FileCheck %s
 
 // Case 1: Two VTCM allocs (overlapping) + one DDR alloc (untouched).

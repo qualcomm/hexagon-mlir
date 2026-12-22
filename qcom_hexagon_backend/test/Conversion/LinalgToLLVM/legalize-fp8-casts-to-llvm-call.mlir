@@ -1,12 +1,3 @@
-//===- legalize-fp8-casts-to-llvm-call.mlir -------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -legalize-fp8-casts-to-llvm-call -canonicalize | FileCheck %s
 
 // This tests replacement of builtin.unrealized_conversion_cast ..vector<128xi8> to vector<128xf8E4M3FN> with e.g. @convert_fp8_fp16_fnuz

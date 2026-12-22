@@ -655,9 +655,99 @@ public:
 };
 
 //===----------------------------------------------------------------------===//
-// Setup the Lowering Pass and patterns
+// Lower hexagonmem::MapPAToVAOp
 //===----------------------------------------------------------------------===//
 
+/// Runtime prototype:
+///   void *mapPAToVA(int32_t slotIndex, int32_t fd, int64_t nbytes)
+/// Maps tile fd into the reserved VA window for operand slotIndex (keyed by
+/// operand number, not fd, so one window is reused across all tile iterations).
+static FailureOr<LLVM::LLVMFuncOp>
+getMapPAToVAFn(ModuleOp module, StringRef fnName,
+               ConversionPatternRewriter &rewriter) {
+  MLIRContext *context = module->getContext();
+  auto funcOp = LLVM::lookupOrCreateFn(
+      rewriter, module, fnName,
+      {rewriter.getI32Type(), rewriter.getI32Type(), rewriter.getI64Type()},
+      getPtrTy(context));
+
+  if (succeeded(funcOp)) {
+    (*funcOp)->setAttr(
+        "passthrough",
+        rewriter.getArrayAttr({rewriter.getStringAttr("noinline"),
+                               rewriter.getStringAttr("willreturn")}));
+  }
+  return funcOp;
+}
+
+struct LowerMapPAToVA : public ConvertOpToLLVMPattern<hexagonmem::MapPAToVAOp> {
+  using ConvertOpToLLVMPattern<hexagonmem::MapPAToVAOp>::ConvertOpToLLVMPattern;
+
+private:
+  std::string deviceType;
+
+public:
+  explicit LowerMapPAToVA(LLVMTypeConverter &converter,
+                          const std::string &devType)
+      : ConvertOpToLLVMPattern<hexagonmem::MapPAToVAOp>(converter),
+        deviceType(devType) {}
+
+  LogicalResult matchAndRewrite(hexagonmem::MapPAToVAOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const {
+    auto loc = op->getLoc();
+    auto module = op->getParentOfType<ModuleOp>();
+    auto memrefType = mlir::cast<MemRefType>(op.getResult().getType());
+
+    auto mapFnName = getMapPAToVAFnName(deviceType);
+    FailureOr<LLVM::LLVMFuncOp> funcOp =
+        getMapPAToVAFn(module, mapFnName, rewriter);
+    if (failed(funcOp))
+      return failure();
+
+    // Compute nbytes from the static shape directly (static shape and
+    // int/float element type are guaranteed by MapPAToVAOp::verify).
+    int64_t nElems = memrefType.getNumElements();
+    int64_t bitsPerElem = memrefType.getElementType().getIntOrFloatBitWidth();
+    int64_t bytesTotal = nElems * ((bitsPerElem + 7) / 8);
+    Value sizeInBytes = LLVM::ConstantOp::create(
+        rewriter, loc, rewriter.getI64Type(), bytesTotal);
+
+    // Call: mapPAToVA_dsp(slotIndex, fd, nbytes)
+    mlir::LLVM::CallOp callOp = LLVM::CallOp::create(
+        rewriter, loc, funcOp.value(),
+        ValueRange({adaptor.getSlotIndex(), adaptor.getFd(), sizeInBytes}));
+
+    // Build the memref descriptor over the mapped base pointer.
+    SmallVector<Value> sizeVals, strideVals;
+    auto shape = memrefType.getShape();
+    // Strides from innermost to outermost (C-contiguous: stride[N-1]=1).
+    SmallVector<int64_t> strides(memrefType.getRank(), 1);
+    for (int i = memrefType.getRank() - 2; i >= 0; --i)
+      strides[i] = strides[i + 1] * shape[i + 1];
+    for (int64_t s : shape)
+      sizeVals.push_back(
+          LLVM::ConstantOp::create(rewriter, loc, getIndexType(), s));
+    for (int64_t st : strides)
+      strideVals.push_back(
+          LLVM::ConstantOp::create(rewriter, loc, getIndexType(), st));
+    // Build the memref descriptor over the mapped base pointer. Use the
+    // identity-layout type for createMemRefDescriptor (which requires identity
+    // maps) — the physical layout IS contiguous since HAP_mmap2 maps a flat DDR
+    // region. The strided layout on the op result is only from the subview's
+    // descriptor; we override it here with the actual flat mapping.
+    auto identityType =
+        MemRefType::get(memrefType.getShape(), memrefType.getElementType());
+    auto memRefDescriptorValue = this->createMemRefDescriptor(
+        loc, identityType, callOp.getResult(), callOp.getResult(), sizeVals,
+        strideVals, rewriter);
+    rewriter.replaceOp(op, {memRefDescriptorValue});
+    return success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// Setup the Lowering Pass and patterns
+//===----------------------------------------------------------------------===//
 void populateHexagonMemToLLVMConversionPatterns(LLVMTypeConverter &converter,
                                                 RewritePatternSet &patterns,
                                                 const std::string &deviceType) {
@@ -666,6 +756,7 @@ void populateHexagonMemToLLVMConversionPatterns(LLVMTypeConverter &converter,
   patterns.add<LowerCopy>(converter, deviceType);
   patterns.add<LowerMemrefToCrouton>(converter, deviceType);
   patterns.add<LowerCroutonToMemref>(converter, deviceType);
+  patterns.add<LowerMapPAToVA>(converter, deviceType);
 }
 
 struct HexagonMemToLLVMPass

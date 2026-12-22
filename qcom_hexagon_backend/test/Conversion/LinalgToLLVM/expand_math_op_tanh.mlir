@@ -1,12 +1,3 @@
-//===- expand_math_op_tanh.mlir -------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -expand-math-ops  | FileCheck %s
 
 // This test expands complex operations into simple operations.

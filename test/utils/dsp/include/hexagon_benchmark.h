@@ -17,10 +17,12 @@
 
 // Returns the average time, in microseconds, taken to run
 // op for the given number of iterations.
-// The first iteration is treated as warmup and excluded from timing.
-template <typename F> uint64_t benchmark_time_us(int iterations, F op) {
-  // Warmup: run once to fill caches, excluded from measurement.
-  op();
+// When warmup is true, op() is run once before timing to fill caches and that
+// run is excluded from the measurement. The default is false.
+template <typename F>
+uint64_t benchmark_time_us(int iterations, F op, bool warmup = false) {
+  if (warmup)
+    op();
 
   uint64_t start_time = HAP_perf_get_time_us();
 
@@ -34,10 +36,12 @@ template <typename F> uint64_t benchmark_time_us(int iterations, F op) {
 
 // Returns the average cycles taken to run
 // op for the given number of iterations.
-// The first iteration is treated as warmup and excluded from timing.
-template <typename F> uint64_t benchmark_pcycles(int iterations, F op) {
-  // Warmup: run once to fill caches, excluded from measurement.
-  op();
+// When warmup is true, op() is run once before timing to fill caches and that
+// run is excluded from the measurement. The default is false.
+template <typename F>
+uint64_t benchmark_pcycles(int iterations, F op, bool warmup = false) {
+  if (warmup)
+    op();
 
   uint64_t start_cycle = HAP_perf_get_pcycles();
 

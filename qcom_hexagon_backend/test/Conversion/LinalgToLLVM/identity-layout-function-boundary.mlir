@@ -1,12 +1,3 @@
-//===- identity-layout-function-boundary.mlir -----------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -split-input-file -linalg-to-llvm \
 // RUN:   -mlir-print-ir-after=one-shot-bufferize -o /dev/null 2>&1 \
 // RUN: | FileCheck %s

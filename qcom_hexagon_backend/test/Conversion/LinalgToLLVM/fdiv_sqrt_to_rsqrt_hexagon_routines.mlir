@@ -1,12 +1,3 @@
-//===- fdiv_sqrt_to_rsqrt_hexagon_routines.mlir ---------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -pass-pipeline='builtin.module(llvm-intr-to-hexagon-routines)' | FileCheck %s -check-prefixes=CHECK
 
 llvm.func @test_fdiv_sqrt_pattern(%arg0: vector<64xf16>, %arg1: vector<64xf32>) -> vector<64xf16> {

@@ -21,7 +21,7 @@ from triton.backends.qcom_hexagon_backend.utils import (
 )
 
 
-def getHexagonLauncherClass(device_type="dsp"):
+def getHexagonLauncherClass():
     class HexagonLauncher:
         def __init__(self, src, metadata):
             if not hasattr(self, "_initialized"):
@@ -33,7 +33,6 @@ def getHexagonLauncherClass(device_type="dsp"):
                 cst_key(key): value for key, value in src.signature.items()
             }
             self.launcher = TritonHexagonLauncher()
-            pass
 
         def __call__(self, *args, **kwargs):
             # args =  grid_0, grid_1, grid_2, stream, kernel.function,
@@ -80,9 +79,22 @@ def getHexagonLauncherClass(device_type="dsp"):
                 compiled_enable_multithreading=pack_metadata.enableMultiThreading,
                 compiled_enable_threaded_dispatch=pack_metadata.enableThreadedDispatch,
                 compiled_enable_lwp=pack_metadata.enableLWP,
+                compiled_enable_hmx=pack_metadata.enableHMX,
                 compiled_enable_hexkl=pack_metadata.enableHexKL,
+                compiled_rhs_multicast_mode=pack_metadata.rhsMulticastMode,
+                compiled_lhs_multicast_mode=pack_metadata.lhsMulticastMode,
+                compiled_num_m_tiles=pack_metadata.numMTiles,
+                compiled_execution_mode=pack_metadata.executionMode,
                 compiled_hexkl_mode=pack_metadata.hexKLMode,
                 compiled_num_threads=pack_metadata.num_threads,
+                compiled_nsp_sharding_semantics=pack_metadata.nspShardingSemantics,
+                compiled_enable_nsp_sharding=pack_metadata.enableNSPSharding,
+                compiled_nsp_cores=pack_metadata.nspCores,
+                compiled_nsp_count=pack_metadata.nspCount,
+                compiled_nsp_threads=pack_metadata.nspThreads,
+                compiled_hmx_vtcm_budget_bytes=pack_metadata.hmxVtcmBudgetBytes,
+                compiled_hmx_n32_group_limit=pack_metadata.hmxN32GroupLimit,
+                compiled_lwp_record_mode=pack_metadata.lwpRecordMode,
                 runtime_options=kwargs,
                 input_arg_types=input_arg_types,
             )
@@ -119,6 +131,7 @@ class HexagonDriver(DriverBase):
     def __init__(self):
         self.utils = HexagonUtils()
         self.backend = "HEXAGON"
+        self.device_type = "dsp"
         instance = getHexagonLauncherClass()
         instance._initialized = True
         self.launcher_cls = instance

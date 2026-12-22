@@ -1,12 +1,3 @@
-//===- lower-shard-all_slice.mlir -----------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -shard-to-llvm | FileCheck %s
 
 // hard.all_slice lowers to tensor.extract_slice where the offset along

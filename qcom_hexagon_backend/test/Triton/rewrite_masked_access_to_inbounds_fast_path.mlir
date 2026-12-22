@@ -1,12 +1,3 @@
-//===- rewrite_masked_access_to_inbounds_fast_path.mlir -------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: %PYTHON %triton_pass_opt hexagon-rewrite-masked-access-to-inbounds-fast-path %s | FileCheck %s
 // RUN: %PYTHON %triton_pass_opt hexagon-rewrite-masked-access-to-inbounds-fast-path %s | FileCheck %s --check-prefix=STATS
 

@@ -57,13 +57,35 @@
 extern "C" {
 #endif
 
-// Maximum worker lanes. The daemon probes only [0, num_lanes); callers must use
-// worker IDs in that range and set num_lanes no greater than this limit.
-#define HMX_MICRO_QUEUE_MAX_LANES 8
+// Upper bound on worker lanes (== max supported worker threads); sizes the
+// `lanes` array. The daemon probes only the first `num_lanes` lanes (the active
+// worker count, fixed at init), so lanes in [num_lanes,
+// HMX_MICRO_QUEUE_MAX_LANES) are never assigned a worker and never probed.
+// Callers MUST ensure every `worker_id` passed to the worker-side APIs is in
+// [0, num_lanes) and that num_lanes <= HMX_MICRO_QUEUE_MAX_LANES.
+// Keep this limit synchronized with _HMX_DAEMON_MAX_WORKERS in the launcher.
+// Currently, HMX_MICRO_QUEUE_MAX_LANES is only relelvant to SPMD parallelism
+// and is being limited to 4 workers so that we have enough VTCM available to
+//  keep all the buffers in VTCM across workers for a given kernel.
+#define HMX_MICRO_QUEUE_MAX_LANES 4
 
-// Per-lane power-of-two ring depth. The lowering pass keeps its VTCM ring at
-// least one slot deeper, so dispatch backpressure prevents WAR reuse.
-#define HMX_MICRO_QUEUE_LANE_DEPTH 4
+// TODO: Revisit it again as I'm not sure if we will need to maintain a ring
+// buffer when hmx job have been changed to process bigger tiles or full
+// matmul as applicable based on the VTCM constraints.
+// Per-lane ring buffer depth. Power of two so head/tail wrap with `& (D-1)`.
+// Two slots absorb a worker prefetching the next K-block's layout while the
+// daemon is still on the previous slice, and bound worker runahead: the pass's
+// VTCM ring (kRing) is a power of two >= LANE_DEPTH + 1, so dispatch
+// backpressure gates ring-slot reuse (WAR hazard).
+#define HMX_MICRO_QUEUE_LANE_DEPTH 2
+
+// Upper bound on `n_blocks` for the deep-mm variants
+// (hexkl_micro_hmx_mm_deep_*). Mirrored from HEXKL_HMX_INT8_DEPTH /
+// HEXKL_HMX_F16_DEPTH in hexkl_micro.h so callers (and the daemon pass) have a
+// single source of truth without pulling in the full addon header. Keep in sync
+// if the addon raises these limits.
+#define HMX_MICRO_DEEP_DEPTH_U8I8 64U
+#define HMX_MICRO_DEEP_DEPTH_F16 32U
 
 // Job accumulator mode. It travels with each job because the compiler knows the
 // element type; the daemon lazily reprograms HMX when the mode changes.
@@ -93,6 +115,14 @@ typedef struct HMXMicroJob {
   uint32_t wgt_wh_offset;
   // acc-read destination; consumed only when `write_out` is set.
   uint32_t out_offset;
+  // Number of consecutive K-tiles reduced into the accumulator in this job.
+  // `n_blocks == 1` routes to the single-tile mm_{f16,u8i8} runtime calls;
+  // `n_blocks > 1` routes to mm_deep_{f16,u8i8} and reduces that many
+  // consecutive K-tiles starting at (act_ah_offset, wgt_wh_offset). Range:
+  // [1, HMX_MICRO_DEEP_DEPTH_U8I8] for u8i8, [1, HMX_MICRO_DEEP_DEPTH_F16]
+  // for f16; the activation and weight tiles for all K-tiles must be laid
+  // out consecutively in VTCM.
+  uint32_t n_blocks;
 } HMXMicroJob;
 
 // A slot is valid when tail <= slot < head. The worker publishes its payload by
@@ -155,15 +185,20 @@ HMXMicroQueue *hmx_micro_queue_init(void *mem, void *vtcm_base,
 // Worker-side APIs (every pool thread except the daemon, inside the kernel)
 //===----------------------------------------------------------------------===//
 
-// Submit one K-block job onto lane `worker_id`. Spin-waits when the lane is
+// Submit one matmul job onto lane `worker_id`, reducing `n_blocks` consecutive
+// K-tiles into the accumulator (`n_blocks == 1` is the single-tile path;
+// `n_blocks > 1` routes to the deep-mm variants). Spin-waits when the lane is
 // full so a worker can never over-run the daemon by more than
 // HMX_MICRO_QUEUE_LANE_DEPTH jobs. Non-blocking once the slot is published --
 // the mm runs asynchronously on the daemon thread. `job_kind` selects the f16
 // or u8i8 accumulator-mode runtime functions (HMXMicroJobKind); it comes from
-// the compiler, which knows the matmul's element type.
+// the compiler, which knows the matmul's element type. `n_blocks` must be in
+// [1, HMX_MICRO_DEEP_DEPTH_U8I8] for u8i8 and [1, HMX_MICRO_DEEP_DEPTH_F16]
+// for f16; the caller lays out the K-tiles consecutively in VTCM.
 void hmx_micro_dispatch(HMXMicroQueue *q, int worker_id, uint32_t act_ah_offset,
                         uint32_t wgt_wh_offset, uint32_t out_offset,
-                        bool clear_acc, bool write_out, uint32_t job_kind);
+                        bool clear_acc, bool write_out, uint32_t job_kind,
+                        uint32_t n_blocks);
 
 // Block until lane `worker_id` is fully drained by the daemon. The acquire load
 // on `tail` pairs with the daemon's release store, so the acc_read output the

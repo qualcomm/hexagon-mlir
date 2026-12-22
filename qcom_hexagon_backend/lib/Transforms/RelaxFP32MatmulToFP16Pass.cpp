@@ -79,8 +79,13 @@ struct RelaxFP32Matmul : public OpRewritePattern<linalg::MatmulOp> {
     if (lhsType.getRank() != 2 || rhsType.getRank() != 2 ||
         initType.getRank() != 2 || resultType.getRank() != 2)
       return rewriter.notifyMatchFailure(op, "expected rank-2 tensors");
+    bool packedRhs =
+        op->hasAttr("rhs_prepacked_wh") || op->hasAttr("rhs_prepacked_layout");
+    // A marked RHS already has physical WH bytes. Only cast the activation.
+    bool packedStorage = packedRhs && (rhsType.getElementType().isF16() ||
+                                       rhsType.getElementType().isInteger(8));
     if (!lhsType.getElementType().isF32() ||
-        !rhsType.getElementType().isF32() ||
+        (!rhsType.getElementType().isF32() && !packedStorage) ||
         !initType.getElementType().isF32() ||
         !resultType.getElementType().isF32())
       return rewriter.notifyMatchFailure(op, "expected fp32 inputs/output");
@@ -94,6 +99,9 @@ struct RelaxFP32Matmul : public OpRewritePattern<linalg::MatmulOp> {
     SmallVector<AffineMap> defaultIndexingMaps =
         linalg::MatmulOp::getDefaultIndexingMaps(op.getContext());
     bool transposeRhs = indexingMaps != defaultIndexingMaps;
+    if (packedRhs && transposeRhs)
+      return rewriter.notifyMatchFailure(
+          op, "packed WH requires canonical RHS indexing");
     if (transposeRhs) {
       MLIRContext *ctx = op.getContext();
       defaultIndexingMaps[1] = AffineMap::get(
@@ -105,7 +113,8 @@ struct RelaxFP32Matmul : public OpRewritePattern<linalg::MatmulOp> {
 
     Location loc = op.getLoc();
     Value lhsF16 = createTensorF32ToF16Cast(rewriter, loc, lhs);
-    Value rhsF16 = createTensorF32ToF16Cast(rewriter, loc, rhs);
+    Value rhsF16 =
+        packedStorage ? rhs : createTensorF32ToF16Cast(rewriter, loc, rhs);
     if (transposeRhs) {
       Value rhsTransposeInit = tensor::EmptyOp::create(
           rewriter, loc,
@@ -120,6 +129,11 @@ struct RelaxFP32Matmul : public OpRewritePattern<linalg::MatmulOp> {
     auto matmul =
         linalg::MatmulOp::create(rewriter, loc, op.getResultTypes(),
                                  ValueRange{lhsF16, rhsF16}, ValueRange{init});
+    // The replacement matmul must retain the physical storage contract.
+    for (StringRef name :
+         {"rhs_prepacked_wh", "rhs_prepacked_layout", "hexkl.activation_scale"})
+      if (Attribute attr = op->getAttr(name))
+        matmul->setAttr(name, attr);
 
     rewriter.replaceOp(op, matmul.getResults());
     return success();

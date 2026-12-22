@@ -90,7 +90,7 @@
  *
  * Q6_Q_vcmp_gt_VsfVsf is ungated (available on v68+); NaN inputs compare
  * false so they do not trigger the overflow/underflow branches. */
-#define _HVX_EXP_OVERFLOW_SAT_VF(result, vin)                                 \
+#define _EXP_OVERFLOW_SAT_VF(result, vin)                                      \
   do {                                                                         \
     HVX_Vector _abs_mask = Q6_V_vsplat_R(0x7FFFFFFF);                          \
     HVX_Vector _inf_bits = Q6_V_vsplat_R(0x7F800000);                          \
@@ -107,12 +107,6 @@
     HVX_Vector _step2 = Q6_V_vmux_QVV(_overflow, _inf_bits, _step1);           \
     (result) = Q6_V_vmux_QVV(_in_nan, (vin), _step2);                          \
   } while (0)
-
-HEXAGON_INTRIN_INLINE HVX_Vector _hexagon_runtime_exp__vf(HVX_Vector vin) {
-  HVX_Vector result = qhmath_hvx_exp_vf(vin);
-  _HVX_EXP_OVERFLOW_SAT_VF(result, vin);
-  return result;
-}
 
 /* IEEE-safe array wrapper used by libdevice.exp (tl.exp fp32).
  * Same ABI as qhmath_hvx_exp_af: int32_t(float*, float*, uint32_t). */
@@ -131,7 +125,7 @@ HEXAGON_INTRIN int32_t qhmath_hvx_exp_af_ieee(float *restrict input,
     HVX_Vector slinec = *ip++;
     HVX_Vector sline = Q6_V_valign_VVR(slinec, slinep, (size_t)input);
     HVX_Vector result = qhmath_hvx_exp_vf(sline);
-    _HVX_EXP_OVERFLOW_SAT_VF(result, sline);
+    _EXP_OVERFLOW_SAT_VF(result, sline);
     *op++ = (HVX_UVector)result;
     slinep = slinec;
   }
@@ -140,7 +134,7 @@ HEXAGON_INTRIN int32_t qhmath_hvx_exp_af_ieee(float *restrict input,
         (is_aligned(ip, VLEN) && leftover == 0) ? slinep : *ip++;
     HVX_Vector sline = Q6_V_valign_VVR(slinec, slinep, (size_t)input);
     HVX_Vector result = qhmath_hvx_exp_vf(sline);
-    _HVX_EXP_OVERFLOW_SAT_VF(result, sline);
+    _EXP_OVERFLOW_SAT_VF(result, sline);
     *op++ = (HVX_UVector)result;
     slinep = slinec;
   }
@@ -149,15 +143,15 @@ HEXAGON_INTRIN int32_t qhmath_hvx_exp_af_ieee(float *restrict input,
         is_in_one_chunk(ip, leftover_size, VLEN) ? slinep : *ip++;
     HVX_Vector sline = Q6_V_valign_VVR(slinec, slinep, (size_t)input);
     HVX_Vector result = qhmath_hvx_exp_vf(sline);
-    _HVX_EXP_OVERFLOW_SAT_VF(result, sline);
+    _EXP_OVERFLOW_SAT_VF(result, sline);
     vstu_variable(op, leftover_size, result);
   }
   return 0;
 }
 
-/* Same as _HVX_EXP_OVERFLOW_SAT_VF but for fp16.
+/* Same as _EXP_OVERFLOW_SAT_VF but for fp16.
  * Q6_Q_vcmp_gt_VhfVhf is ungated (available on v68+). */
-#define _HVX_EXP_OVERFLOW_SAT_VHF(result, vin)                                \
+#define _EXP_OVERFLOW_SAT_VHF(result, vin)                                     \
   do {                                                                         \
     HVX_Vector _abs_mask = Q6_V_vsplat_R(0x7FFF7FFF);                          \
     HVX_Vector _inf_bits = Q6_V_vsplat_R(0x7C007C00);                          \
@@ -178,7 +172,7 @@ HEXAGON_INTRIN int32_t qhmath_hvx_exp_af_ieee(float *restrict input,
 /* Same overflow saturation for fp16 exp. */
 HEXAGON_INTRIN_INLINE HVX_Vector _hexagon_runtime_exp__vhf(HVX_Vector vin) {
   HVX_Vector result = qhmath_hvx_exp_vhf(vin);
-  _HVX_EXP_OVERFLOW_SAT_VHF(result, vin);
+  _EXP_OVERFLOW_SAT_VHF(result, vin);
   return result;
 }
 
@@ -199,7 +193,7 @@ HEXAGON_INTRIN int32_t qhmath_hvx_exp_ahf_ieee(__fp16 *restrict input,
     HVX_Vector slinec = *ip++;
     HVX_Vector sline = Q6_V_valign_VVR(slinec, slinep, (size_t)input);
     HVX_Vector result = qhmath_hvx_exp_vhf(sline);
-    _HVX_EXP_OVERFLOW_SAT_VHF(result, sline);
+    _EXP_OVERFLOW_SAT_VHF(result, sline);
     *op++ = (HVX_UVector)result;
     slinep = slinec;
   }
@@ -208,7 +202,7 @@ HEXAGON_INTRIN int32_t qhmath_hvx_exp_ahf_ieee(__fp16 *restrict input,
         (is_aligned(ip, VLEN) && leftover == 0) ? slinep : *ip++;
     HVX_Vector sline = Q6_V_valign_VVR(slinec, slinep, (size_t)input);
     HVX_Vector result = qhmath_hvx_exp_vhf(sline);
-    _HVX_EXP_OVERFLOW_SAT_VHF(result, sline);
+    _EXP_OVERFLOW_SAT_VHF(result, sline);
     *op++ = (HVX_UVector)result;
     slinep = slinec;
   }
@@ -217,18 +211,59 @@ HEXAGON_INTRIN int32_t qhmath_hvx_exp_ahf_ieee(__fp16 *restrict input,
         is_in_one_chunk(ip, leftover_size, VLEN) ? slinep : *ip++;
     HVX_Vector sline = Q6_V_valign_VVR(slinec, slinep, (size_t)input);
     HVX_Vector result = qhmath_hvx_exp_vhf(sline);
-    _HVX_EXP_OVERFLOW_SAT_VHF(result, sline);
+    _EXP_OVERFLOW_SAT_VHF(result, sline);
     vstu_variable(op, leftover_size, result);
   }
   return 0;
+}
+
+/* Schraudolph 2^t approximation for fp32 HVX lanes (t <= 0 only).
+ * It builds the IEEE-754 bit pattern 2^23 * t + 0x3F800000 without conversion.
+ * Relative error is at most 6.15%; t < -126 flushes to +0.0. NaNs are not
+ * propagated. Used by softmax via fastExpApproxMethod=schraudolph. */
+HEXAGON_INTRIN_INLINE HVX_Vector
+_hexagon_runtime_exp2_schraudolph__vf(HVX_Vector vt) {
+  /* -126.0f: below this the exponent field of the result would go negative. */
+  HVX_Vector min_t = Q6_V_vsplat_R(0xC2FC0000);
+  HVX_VectorPred flush = Q6_Q_vcmp_gt_VsfVsf(min_t, vt);
+
+  HVX_Vector exponent = Q6_Vw_vasr_VwR(vt, 23);
+  HVX_Vector mantissa = Q6_V_vor_VV(Q6_V_vand_VV(vt, Q6_V_vsplat_R(0x007FFFFF)),
+                                    Q6_V_vsplat_R(0x00800000));
+
+  /* clamp(127 - e, -6, 31), where 127 - e is -E. */
+  HVX_Vector shift = Q6_Vb_vsub_VbVb(Q6_V_vsplat_R(127), exponent);
+  shift = Q6_Vb_vmin_VbVb(shift, Q6_V_vsplat_R(31));
+  shift = Q6_Vb_vmax_VbVb(shift, Q6_V_vsplat_R(-6));
+
+  HVX_Vector u = Q6_Vw_vasr_VwVw(mantissa, shift);
+  u = Q6_Vw_vsub_VwVw(Q6_V_vsplat_R(0x3F800000), u);
+
+  return Q6_V_vmux_QVV(flush, Q6_V_vzero(), u);
+}
+
+/* exp(x) = exp2(x * log2(e)). Use qf32 multiply plus conversion so the exp2
+ * helper receives IEEE sf bits. Do not use Q6_Vsf_vmpy_VsfVsf: it requires
+ * HVX IEEE-FP and is incompatible with v81 qfloat callers. */
+HEXAGON_INTRIN_INLINE HVX_Vector
+_hexagon_runtime_exp_schraudolph__vf(HVX_Vector vx) {
+  HVX_Vector log2e = Q6_V_vsplat_R(0x3FB8AA3B);
+  HVX_Vector t = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(vx, log2e));
+  return _hexagon_runtime_exp2_schraudolph__vf(t);
+}
+
+HEXAGON_INTRIN_INLINE HVX_Vector _hexagon_runtime_exp__vf(HVX_Vector vin) {
+  HVX_Vector result = qhmath_hvx_exp_vf(vin);
+  _EXP_OVERFLOW_SAT_VF(result, vin);
+  return result;
 }
 
 HEXAGON_INTRIN_INLINE HVX_Vector _hexagon_runtime_floor__vf(HVX_Vector vin) {
   return qhmath_hvx_vsf_floor_vsf(vin);
 }
 
-#undef _HVX_EXP_OVERFLOW_SAT_VF
-#undef _HVX_EXP_OVERFLOW_SAT_VHF
+#undef _EXP_OVERFLOW_SAT_VF
+#undef _EXP_OVERFLOW_SAT_VHF
 
 //===----------------------------------------------------------------------===//
 // Power

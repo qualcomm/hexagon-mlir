@@ -16,8 +16,10 @@
 #include "hexagon/Dialect/HexKL/Transforms/BufferizableOpInterfaceImpl.h"
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "hexagon/Dialect/HexagonTPtr/IR/HexagonTPtrDialect.h"
+#include "hexagon/Dialect/NSP/IR/NSPDialect.h"
 #include "hexagon/Dialect/TTX/IR/TTXDialect.h"
 #include "hexagon/Dialect/TmTensor/IR/TmTensorDialect.h"
+#include "hexagon/NSP/NSPPasses.h"
 #include "hexagon/Target/HEX_LLVMIR/LLVMIRTranslation.h"
 #include "hexagon/Target/Linalg_MLLVMIR/MLLVMIRTranslation.h"
 #include "hexagon/Transforms/Transforms.h"
@@ -405,8 +407,13 @@ void loadDialects(mlir::MLIRContext &context) {
   registry.insert<mlir::hexagonmem::HexagonMemDialect>();
   registry.insert<mlir::hexkl::HexKLDialect>();
   registry.insert<mlir::tm_tensor::TmTensorDialect>();
+  registry.insert<mlir::hexagon::nsp::NSPDialect>();
   registry.insert<mlir::ttx::TTXDialect>();
   registry.insert<mlir::tptr::HexagonTPtrDialect>();
+
+  // Register NSP dialect extensions and interface models so that
+  // sharding propagation can cross non-shard boundary ops.
+  mlir::hexagon::registerNSPDialectExtensions(registry);
 
   // Register all external models.
   mlir::hexkl::registerBufferizableOpInterfaceExternalModels(registry);
@@ -457,6 +464,13 @@ std::vector<std::vector<char>> translateLinalgToObj(
   mlir::hexagon::LinalgToLLVMOptions optionsLinalgToLLVM;
   // sets optionsLinalgToLLVM using options_map
   setLinalgToLLVMOptions(optionsLinalgToLLVM, options_map);
+
+  // Optional: emit LLVM bitcode instead of a native object (clang `-flto`
+  // style), so a downstream LTO-aware linker performs codegen. Not routed
+  // through LinalgToLLVMOptions since it only affects final object emission.
+  bool emitLTOBitcode = false;
+  if (auto it = options_map.find("emitLTOBitcode"); it != options_map.end())
+    emitLTOBitcode = !it->second.compare("True");
 
   std::vector<mlir::ModuleOp> mods;
   // Normal mode, where constants stay in the main module
@@ -586,7 +600,8 @@ std::vector<std::vector<char>> translateLinalgToObj(
     }
 
     std::vector<char> object_code_as_bytes =
-        mlir::hexagon::llvm_module_to_obj_string(replacedAlignedModule);
+        mlir::hexagon::llvm_module_to_obj_string(replacedAlignedModule,
+                                                 emitLTOBitcode);
     // For now, the collection returned has only one object code
     mods_object_codes_as_bytes.push_back(object_code_as_bytes);
   }

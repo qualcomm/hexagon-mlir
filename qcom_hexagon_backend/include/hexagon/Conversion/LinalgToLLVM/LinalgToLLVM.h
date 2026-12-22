@@ -39,6 +39,9 @@ std::unique_ptr<InterfacePass<FunctionOpInterface>> createHexagonFusionPass(
 std::unique_ptr<OperationPass<ModuleOp>> createHexagonSlicingPass(
     const HexagonSlicingOptions &options = HexagonSlicingOptions());
 
+std::unique_ptr<OperationPass<func::FuncOp>>
+createHexagonFlattenInnerLoopsPass();
+
 std::unique_ptr<OperationPass<ModuleOp>> createHexagonTilingPass(
     const HexagonTilingOptions &options = HexagonTilingOptions());
 
@@ -81,6 +84,10 @@ createHexagonVectorizePackedGenericPass(
 
 std::unique_ptr<InterfacePass<FunctionOpInterface>>
 createPromoteTiledSCFLoopToVTCMPass();
+
+std::unique_ptr<InterfacePass<FunctionOpInterface>>
+createVTCMTilingCompositePass(
+    const VTCMTilingCompositeOptions &options = VTCMTilingCompositeOptions());
 
 std::unique_ptr<InterfacePass<FunctionOpInterface>>
 createLinalgToCompositePass();

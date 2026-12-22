@@ -1,13 +1,3 @@
-# ===- test_backend_utils.py -----------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
-
 import pytest
 import torch
 from triton.backends.qcom_hexagon_backend.hexagon_options import HexagonOptions
@@ -25,7 +15,7 @@ def test_get_ctype_bfloat16():
     assert get_ctype(torch.bfloat16) == "uint16_t"
 
 
-# --- f64/fp64 → float (Hexagon NSP has no native f64 arithmetic) ---
+# --- f64/fp64 → float ---
 
 
 def test_get_ctype_float64_maps_to_float():

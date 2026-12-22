@@ -1,12 +1,3 @@
-//===- pow_hexagon_routines.mlir ------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -pass-pipeline='builtin.module(func.func(expand-math-ops,convert-math-to-llvm),convert-func-to-llvm,llvm-intr-to-hexagon-routines)' | FileCheck %s
 
 // Verify that math.powf is NOT expanded to exp(y*log(x)) by expand-math-ops,

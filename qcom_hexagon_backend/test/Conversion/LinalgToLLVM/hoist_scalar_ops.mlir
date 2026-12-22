@@ -1,12 +1,3 @@
-//===- hoist_scalar_ops.mlir ----------------------------------------------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -split-input-file -pass-pipeline='builtin.module(func.func(hoist-scalar-ops-in-linalg-generic))' | FileCheck %s
 
 // Test 1: Basic scalar hoisting - rsqrt should be hoisted

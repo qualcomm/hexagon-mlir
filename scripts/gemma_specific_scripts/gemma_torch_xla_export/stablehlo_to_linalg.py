@@ -1,12 +1,3 @@
-# ===- stablehlo_to_linalg.py ----------------------------------------------===
-#
-# Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-# SPDX-License-Identifier: BSD-3-Clause.
-# For more license information:
-#   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-#
-# ===------------------------------------------------------------------------===
-
 """Lower StableHLO MLIR to Linalg using JAX's MLIR bindings."""
 
 from __future__ import annotations

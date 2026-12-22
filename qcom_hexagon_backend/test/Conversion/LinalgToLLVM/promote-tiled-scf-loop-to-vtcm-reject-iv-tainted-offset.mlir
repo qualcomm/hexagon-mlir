@@ -1,12 +1,3 @@
-//===- promote-tiled-scf-loop-to-vtcm-reject-iv-tainted-offset.mlir -------===//
-//
-// Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// SPDX-License-Identifier: BSD-3-Clause.
-// For more license information:
-//   https://github.com/qualcomm/hexagon-mlir/LICENSE.txt
-//
-//===----------------------------------------------------------------------===//
-
 // RUN: linalg-hexagon-opt %s -pass-pipeline='builtin.module(func.func(promote-tiled-scf-loop-to-vtcm))' | FileCheck %s
 
 // Soundness regression test for `validateRcOffset` / `buildAffineExpr`.
